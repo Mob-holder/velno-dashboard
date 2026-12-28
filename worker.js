@@ -1,5 +1,5 @@
 // ============================================================================
-// VELNO DASHBOARD — CLOUDFLARE WORKER (FULL ENTERPRISE EDITION - WEBAUTHN + LEGAL)
+// VELNO DASHBOARD — CLOUDFLARE WORKER (ROLE/CHANNEL PICKERS + I18N + WEBAUTHN)
 // ============================================================================
 // Required Cloudflare Worker Environment Variables (Settings -> Variables):
 //   DISCORD_CLIENT_SECRET = your_oauth2_client_secret  (encrypt as Secret)
@@ -27,7 +27,7 @@ const CONFIG = {
 
 const DISCORD_API = "https://discord.com/api/v10";
 
-// ─── Cookie & Session Helpers (URL-safe, No Double-Encoding Loop) ───────────
+// ─── Cookie & Session Helpers ───────────────────────────────────────────────
 function parseCookies(header) {
   const out = {};
   if (!header) return out;
@@ -88,7 +88,11 @@ async function readSession(request, secret) {
 function jsonResponse(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...headers },
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store, no-cache, must-revalidate",
+      ...headers,
+    },
   });
 }
 
@@ -178,6 +182,7 @@ export default {
       try {
         const res = await fetch(`${DISCORD_API}/users/@me/guilds`, {
           headers: { Authorization: `Bearer ${session.token}` },
+          cf: { cacheTtl: 0 },
         });
         if (!res.ok) return jsonResponse({ authenticated: true, in_server: false, check_failed: true }, 200);
         const guilds = await res.json();
@@ -188,26 +193,34 @@ export default {
       }
     }
 
-    // 6. Manageable Guilds + Online/Total Counts + Bot Presence
+    // 6. Manageable Guilds + Fresh Bot Presence Check
     if (url.pathname === "/api/guilds") {
       const session = await readSession(request, secret);
       if (!session) return jsonResponse({ error: "Unauthorized" }, 401);
 
       const userGuildsRes = await fetch(`${DISCORD_API}/users/@me/guilds?with_counts=true`, {
         headers: { Authorization: `Bearer ${session.token}` },
+        cf: { cacheTtl: 0 },
       });
       if (!userGuildsRes.ok) return jsonResponse({ error: "Failed to fetch Discord servers" }, 502);
       const userGuilds = await userGuildsRes.json();
 
       const botGuildIds = new Set();
+      let botCheckOk = false;
       if (env.DISCORD_BOT_TOKEN) {
-        const botRes = await fetch(`${DISCORD_API}/users/@me/guilds`, {
-          headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}` },
-        });
-        if (botRes.ok) {
-          const botGuilds = await botRes.json();
-          for (const g of botGuilds) botGuildIds.add(g.id);
-        }
+        try {
+          const botRes = await fetch(`${DISCORD_API}/users/@me/guilds?limit=200`, {
+            headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}` },
+            cf: { cacheTtl: 0 },
+          });
+          if (botRes.ok) {
+            const botGuilds = await botRes.json();
+            if (Array.isArray(botGuilds)) {
+              for (const g of botGuilds) botGuildIds.add(String(g.id));
+              botCheckOk = true;
+            }
+          }
+        } catch {}
       }
 
       const manageable = userGuilds
@@ -216,20 +229,76 @@ export default {
           return g.owner || (perms & 0x8n) === 0x8n || (perms & 0x20n) === 0x20n;
         })
         .map((g) => ({
-          id: g.id,
+          id: String(g.id),
           name: g.name,
           icon: g.icon,
           owner: !!g.owner,
           online_count: typeof g.approximate_presence_count === "number" ? g.approximate_presence_count : null,
           member_count: typeof g.approximate_member_count === "number" ? g.approximate_member_count : null,
-          bot_in_guild: env.DISCORD_BOT_TOKEN ? botGuildIds.has(g.id) : true,
+          // If DISCORD_BOT_TOKEN is missing or failed, default to true so user isn't locked out
+          bot_in_guild: botCheckOk ? botGuildIds.has(String(g.id)) : true,
         }))
         .sort((a, b) => Number(b.bot_in_guild) - Number(a.bot_in_guild) || (b.member_count || 0) - (a.member_count || 0));
 
-      return jsonResponse({ guilds: manageable, has_bot_token: !!env.DISCORD_BOT_TOKEN });
+      return jsonResponse({
+        guilds: manageable,
+        has_bot_token: !!env.DISCORD_BOT_TOKEN,
+        bot_check_ok: botCheckOk,
+      });
     }
 
-    // 7. Save / Load Per-Server Dashboard Config
+    // 7. NEW: Fetch Real Channels & Roles for a Server (for scrollable dropdowns)
+    const resourcesMatch = url.pathname.match(/^\/api\/guild\/(\d+)\/resources$/);
+    if (resourcesMatch) {
+      const session = await readSession(request, secret);
+      if (!session) return jsonResponse({ error: "Unauthorized" }, 401);
+      const guildId = resourcesMatch[1];
+
+      if (!env.DISCORD_BOT_TOKEN) {
+        return jsonResponse({ channels: [], roles: [], error: "missing_bot_token" }, 200);
+      }
+
+      try {
+        const [chRes, roleRes] = await Promise.all([
+          fetch(`${DISCORD_API}/guilds/${guildId}/channels`, {
+            headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}` },
+            cf: { cacheTtl: 0 },
+          }),
+          fetch(`${DISCORD_API}/guilds/${guildId}/roles`, {
+            headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}` },
+            cf: { cacheTtl: 0 },
+          }),
+        ]);
+
+        const rawChannels = chRes.ok ? await chRes.json() : [];
+        const rawRoles = roleRes.ok ? await roleRes.json() : [];
+
+        // Channel types: 0=text, 2=voice, 4=category, 5=announcement, 15=forum
+        const channels = Array.isArray(rawChannels)
+          ? rawChannels
+              .filter((c) => [0, 4, 5, 15].includes(c.type))
+              .sort((a, b) => a.type - b.type || (a.position || 0) - (b.position || 0))
+              .map((c) => ({ id: String(c.id), name: c.name, type: c.type }))
+          : [];
+
+        const roles = Array.isArray(rawRoles)
+          ? rawRoles
+              .filter((r) => r.name !== "@everyone")
+              .sort((a, b) => (b.position || 0) - (a.position || 0))
+              .map((r) => ({
+                id: String(r.id),
+                name: r.name,
+                color: r.color ? "#" + r.color.toString(16).padStart(6, "0") : "#94a3b8",
+              }))
+          : [];
+
+        return jsonResponse({ channels, roles });
+      } catch {
+        return jsonResponse({ channels: [], roles: [], error: "fetch_failed" }, 200);
+      }
+    }
+
+    // 8. Save / Load Per-Server Dashboard Config
     if (url.pathname.startsWith("/api/config/")) {
       const session = await readSession(request, secret);
       if (!session) return jsonResponse({ error: "Unauthorized" }, 401);
@@ -249,7 +318,7 @@ export default {
       }
     }
 
-    // 8. Save / Load User Profile (with KV if bound)
+    // 9. Save / Load User Profile
     if (url.pathname === "/api/profile") {
       const session = await readSession(request, secret);
       if (!session) return jsonResponse({ error: "Unauthorized" }, 401);
@@ -274,7 +343,7 @@ export default {
 };
 
 // ============================================================================
-// CUSTOM VECTOR SVG ICON LIBRARY (Zero Unicode Emojis in UI)
+// CUSTOM VECTOR SVG ICON LIBRARY
 // ============================================================================
 const ICONS = {
   menu: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>`,
@@ -282,31 +351,24 @@ const ICONS = {
   chevronDown: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
   users: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
   shield: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
-  automod: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
   ticket: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/></svg>`,
   apps: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h5"/></svg>`,
   staff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>`,
   loa: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>`,
   quota: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V8"/><path d="M17 16v-3"/></svg>`,
-  welcome: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>`,
-  roles: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>`,
-  star: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
-  logs: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`,
-  sliders: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
   grid: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>`,
   search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
   back: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>`,
   plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
   check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
   help: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
-  globe: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`,
   terminal: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
   lock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
   fingerprint: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12C2 6.5 6.5 2 12 2a10 10 0 0 1 8 4"/><path d="M5 19.5C5.5 18 6 15 6 12c0-.7.12-1.37.34-2"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M9 6.8a6 6 0 0 1 9 5.2c0 .47 0 1.17-.02 2"/></svg>`,
   user: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
   compass: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`,
   external: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
-  mail: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>`,
+  hash: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>`,
   emptyServers: `<svg viewBox="0 0 120 90" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="14" y="16" width="92" height="58" rx="14" fill="#11141d" stroke="rgba(255,255,255,0.12)" stroke-width="2"/><circle cx="42" cy="45" r="12" fill="rgba(88,101,242,0.18)" stroke="#5865F2" stroke-width="2"/><path d="M64 38h28M64 48h18M64 58h24" stroke="rgba(255,255,255,0.2)" stroke-width="3" stroke-linecap="round"/><circle cx="96" cy="22" r="8" fill="#0c0e14" stroke="#64748b" stroke-width="2"/><path d="M93 22h6M96 19v6" stroke="#94a3b8" stroke-width="1.8" stroke-linecap="round"/></svg>`,
 };
 
@@ -332,7 +394,6 @@ const CSS = `
   --brand-soft: rgba(88, 101, 242, 0.14);
   --brand-border: rgba(88, 101, 242, 0.34);
   --online: #22c55e;
-  --warning: #f59e0b;
   --danger: #ef4444;
   --radius-sm: 9px;
   --radius-md: 14px;
@@ -345,14 +406,9 @@ const CSS = `
 html { scroll-behavior: smooth; }
 body {
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  background-color: var(--bg-base);
-  color: var(--text-primary);
-  line-height: 1.6;
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  overflow-x: hidden;
-  -webkit-font-smoothing: antialiased;
+  background-color: var(--bg-base); color: var(--text-primary);
+  line-height: 1.6; min-height: 100vh; display: flex; flex-direction: column;
+  overflow-x: hidden; -webkit-font-smoothing: antialiased;
 }
 h1, h2, h3, h4 { font-family: 'Plus Jakarta Sans', sans-serif; letter-spacing: -0.025em; }
 code, .mono { font-family: 'JetBrains Mono', monospace; }
@@ -370,8 +426,7 @@ a { color: inherit; text-decoration: none; }
 
 .navbar {
   position: sticky; top: 0; z-index: 70; height: 66px;
-  background: rgba(6, 7, 10, 0.85);
-  backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  background: rgba(6, 7, 10, 0.85); backdrop-filter: blur(18px);
   border-bottom: 1px solid var(--border);
   display: flex; align-items: center; justify-content: space-between;
   padding: 0 clamp(12px, 3vw, 32px); gap: 12px;
@@ -381,12 +436,9 @@ a { color: inherit; text-decoration: none; }
   width: 40px; height: 40px; border-radius: 10px;
   background: rgba(255,255,255,0.04); border: 1px solid var(--border);
   color: var(--text-primary); display: grid; place-items: center; cursor: pointer;
-  transition: 0.18s var(--ease); flex-shrink: 0;
 }
-.hamburger-btn:hover { background: rgba(255,255,255,0.09); border-color: var(--border-strong); }
 .hamburger-btn svg { width: 20px; height: 20px; }
-
-.nav-brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.12rem; cursor: pointer; flex-shrink: 0; }
+.nav-brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.12rem; cursor: pointer; }
 .nav-avatar {
   width: 34px; height: 34px; border-radius: 10px;
   background: linear-gradient(135deg, #5865F2, #818cf8);
@@ -394,244 +446,169 @@ a { color: inherit; text-decoration: none; }
   overflow: hidden; border: 1px solid var(--border-strong);
 }
 .nav-avatar img { width: 100%; height: 100%; object-fit: cover; }
-.nav-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
 .drawer-backdrop {
-  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(4px);
+  position: fixed; inset: 0; background: rgba(0,0,0,0.65); backdrop-filter: blur(4px);
   z-index: 150; opacity: 0; pointer-events: none; transition: opacity 0.25s var(--ease);
 }
 .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
 .drawer {
   position: fixed; top: 0; left: 0; bottom: 0; width: 290px; max-width: 86vw;
   background: var(--bg-surface); border-right: 1px solid var(--border-strong);
-  z-index: 160; transform: translateX(-100%);
-  transition: transform 0.28s var(--ease);
+  z-index: 160; transform: translateX(-100%); transition: transform 0.28s var(--ease);
   display: flex; flex-direction: column; box-shadow: var(--shadow-lg);
 }
 .drawer.open { transform: translateX(0); }
-.drawer-header {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 16px 18px; border-bottom: 1px solid var(--border);
-}
+.drawer-header { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-bottom: 1px solid var(--border); }
 .drawer-menu { padding: 12px; display: flex; flex-direction: column; gap: 4px; flex: 1; overflow-y: auto; }
 .drawer-item {
-  display: flex; align-items: center; gap: 12px; width: 100%;
-  padding: 11px 13px; border-radius: var(--radius-sm);
-  background: transparent; border: 1px solid transparent;
-  color: var(--text-secondary); font-size: 0.92rem; font-weight: 500;
-  cursor: pointer; text-align: left; transition: 0.16s var(--ease);
+  display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 13px; border-radius: var(--radius-sm);
+  background: transparent; border: 1px solid transparent; color: var(--text-secondary);
+  font-size: 0.92rem; font-weight: 500; cursor: pointer; text-align: left;
 }
-.drawer-item svg { width: 18px; height: 18px; flex-shrink: 0; opacity: 0.85; }
+.drawer-item svg { width: 18px; height: 18px; flex-shrink: 0; }
 .drawer-item:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
 .drawer-item.active { background: var(--brand-soft); border-color: var(--brand-border); color: #fff; font-weight: 600; }
 .drawer-sep { height: 1px; background: var(--border); margin: 8px 4px; }
 
-.drawer-footer {
-  padding: 14px 14px 16px; border-top: 1px solid var(--border);
-  position: relative; background: var(--bg-card);
-}
+.drawer-footer { padding: 14px 14px 16px; border-top: 1px solid var(--border); position: relative; background: var(--bg-card); }
 .lang-trigger {
   width: 100%; display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 13px; border-radius: var(--radius-sm);
-  background: var(--bg-input); border: 1px solid var(--border-strong);
-  color: var(--text-primary); font-size: 0.9rem; font-weight: 600; cursor: pointer;
+  padding: 10px 13px; border-radius: var(--radius-sm); background: var(--bg-input);
+  border: 1px solid var(--border-strong); color: var(--text-primary); font-size: 0.9rem; font-weight: 600; cursor: pointer;
 }
-.lang-trigger-left { display: inline-flex; align-items: center; gap: 8px; }
-.lang-trigger svg { width: 16px; height: 16px; color: var(--text-secondary); transition: transform 0.2s; }
+.lang-trigger svg { width: 16px; height: 16px; transition: transform 0.2s; }
 .lang-trigger.open svg { transform: rotate(180deg); }
 .lang-dropdown {
-  position: absolute; bottom: calc(100% - 4px); left: 14px; right: 14px;
-  max-height: 290px; overflow-y: auto;
-  background: var(--bg-surface); border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md); padding: 6px; box-shadow: var(--shadow-lg);
-  display: none; flex-direction: column; gap: 2px; z-index: 180;
+  position: absolute; bottom: calc(100% - 4px); left: 14px; right: 14px; max-height: 290px; overflow-y: auto;
+  background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  padding: 6px; box-shadow: var(--shadow-lg); display: none; flex-direction: column; gap: 2px; z-index: 180;
 }
-.lang-dropdown.open { display: flex; animation: popUp 0.16s var(--ease); }
+.lang-dropdown.open { display: flex; }
 .lang-option {
-  display: flex; align-items: center; gap: 10px; width: 100%;
-  padding: 9px 11px; border-radius: 8px; border: none; background: transparent;
-  color: var(--text-secondary); font-size: 0.87rem; font-weight: 500;
-  cursor: pointer; text-align: left; transition: 0.14s;
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 11px; border-radius: 8px;
+  border: none; background: transparent; color: var(--text-secondary); font-size: 0.87rem; cursor: pointer; text-align: left;
 }
 .lang-option:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
 .lang-option.active { background: var(--brand-soft); color: #fff; font-weight: 600; }
 
+/* Custom Scrollable Channel / Role Dropdown (Downward Caret) */
+.picker-wrap { position: relative; width: 100%; }
+.picker-btn {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 12px; border-radius: var(--radius-sm); background: var(--bg-input);
+  border: 1px solid var(--border); color: var(--text-primary); font-size: 0.88rem; cursor: pointer; text-align: left;
+}
+.picker-btn:hover { border-color: var(--border-strong); }
+.picker-btn.open { border-color: var(--brand); }
+.picker-btn svg { width: 16px; height: 16px; color: var(--text-muted); flex-shrink: 0; transition: transform 0.2s; }
+.picker-btn.open svg { transform: rotate(180deg); }
+.picker-btn-label { display: inline-flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+.picker-menu {
+  position: absolute; top: calc(100% + 6px); left: 0; right: 0; max-height: 220px; overflow-y: auto;
+  background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  padding: 5px; box-shadow: var(--shadow-lg); display: none; flex-direction: column; gap: 2px; z-index: 130;
+}
+.picker-menu.open { display: flex; }
+.picker-opt {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 7px;
+  border: none; background: transparent; color: var(--text-secondary); font-size: 0.85rem; cursor: pointer; text-align: left;
+}
+.picker-opt:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
+.picker-opt.selected { background: var(--brand-soft); color: #fff; font-weight: 600; }
+
 .btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  padding: 11px 20px; border-radius: var(--radius-sm);
-  font-size: 0.9rem; font-weight: 600; cursor: pointer;
-  border: 1px solid transparent; transition: all 0.2s var(--ease);
-  white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 11px 20px;
+  border-radius: var(--radius-sm); font-size: 0.9rem; font-weight: 600; cursor: pointer;
+  border: 1px solid transparent; transition: all 0.2s var(--ease); white-space: nowrap;
 }
 .btn svg { width: 16px; height: 16px; flex-shrink: 0; }
-.btn:active { transform: scale(0.97); }
 .btn-primary { background: #ffffff; color: #09090b; }
-.btn-primary:hover { background: #e2e8f0; transform: translateY(-1px); }
 .btn-brand { background: var(--brand); color: #ffffff; }
-.btn-brand:hover { background: var(--brand-hover); transform: translateY(-1px); box-shadow: 0 8px 22px rgba(88,101,242,0.35); }
 .btn-ghost { background: rgba(255,255,255,0.04); color: var(--text-primary); border-color: var(--border); }
-.btn-ghost:hover { background: rgba(255,255,255,0.08); border-color: var(--border-strong); }
 .btn-sm { padding: 8px 13px; font-size: 0.82rem; border-radius: 8px; }
 
 .user-pill {
-  position: relative; display: flex; align-items: center; gap: 8px;
-  padding: 4px 12px 4px 5px; border-radius: 999px;
-  background: var(--bg-card); border: 1px solid var(--border);
-  cursor: pointer; transition: 0.2s var(--ease);
+  position: relative; display: flex; align-items: center; gap: 8px; padding: 4px 12px 4px 5px;
+  border-radius: 999px; background: var(--bg-card); border: 1px solid var(--border); cursor: pointer;
 }
-.user-pill:hover { border-color: var(--border-strong); background: var(--bg-card-hover); }
 .user-pill img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
 .user-dropdown {
-  position: absolute; top: calc(100% + 10px); right: 0; width: 210px;
-  background: var(--bg-surface); border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md); padding: 6px; box-shadow: var(--shadow-lg);
-  display: none; flex-direction: column; gap: 2px; z-index: 95;
+  position: absolute; top: calc(100% + 10px); right: 0; width: 210px; background: var(--bg-surface);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-md); padding: 6px;
+  box-shadow: var(--shadow-lg); display: none; flex-direction: column; gap: 2px; z-index: 95;
 }
-.user-dropdown.open { display: flex; animation: popIn 0.16s var(--ease); }
+.user-dropdown.open { display: flex; }
 .user-dropdown a, .user-dropdown button {
-  text-align: left; padding: 9px 12px; border-radius: 8px;
-  background: transparent; border: none; color: var(--text-secondary);
-  font-size: 0.86rem; font-weight: 500; cursor: pointer; transition: 0.15s;
+  text-align: left; padding: 9px 12px; border-radius: 8px; background: transparent;
+  border: none; color: var(--text-secondary); font-size: 0.86rem; cursor: pointer;
 }
 .user-dropdown a:hover, .user-dropdown button:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
-.user-dropdown .danger:hover { color: var(--danger); background: rgba(239,68,68,0.1); }
 
 .view { display: none; flex: 1; }
-.view.active { display: block; animation: viewFade 0.28s var(--ease); }
-@keyframes viewFade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes popIn { from { opacity: 0; transform: translateY(-4px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
-@keyframes popUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
-
+.view.active { display: block; }
 .container { width: 100%; max-width: 1180px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 32px); }
 .hero { padding: clamp(32px, 6vw, 60px) 0 40px; text-align: center; }
 .hero-banner {
   width: 100%; max-width: 860px; height: clamp(135px, 26vw, 215px); margin: 0 auto 24px;
-  border-radius: var(--radius-lg); border: 1px solid var(--border-strong);
-  background: linear-gradient(135deg, #11141d 0%, #090b10 60%, #1e1b4b 100%);
-  overflow: hidden; box-shadow: var(--shadow-lg);
+  border-radius: var(--radius-lg); border: 1px solid var(--border-strong); overflow: hidden; box-shadow: var(--shadow-lg);
 }
 .hero-banner img { width: 100%; height: 100%; object-fit: cover; }
 .hero-pill {
-  display: inline-flex; align-items: center; gap: 8px;
-  padding: 6px 14px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
-  background: var(--brand-soft); border: 1px solid var(--brand-border);
-  color: #c7d2fe; margin-bottom: 16px;
+  display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px;
+  font-size: 0.78rem; font-weight: 600; background: var(--brand-soft); border: 1px solid var(--brand-border); color: #c7d2fe; margin-bottom: 16px;
 }
-.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--online); box-shadow: 0 0 10px var(--online); display: inline-block; flex-shrink: 0; }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--online); box-shadow: 0 0 10px var(--online); display: inline-block; }
 .hero h1 { font-size: clamp(2rem, 5.5vw, 3.65rem); font-weight: 800; line-height: 1.08; margin-bottom: 14px; }
-.hero p { max-width: 620px; margin: 0 auto 26px; color: var(--text-secondary); font-size: clamp(0.95rem, 2.3vw, 1.06rem); }
+.hero p { max-width: 620px; margin: 0 auto 26px; color: var(--text-secondary); }
 .hero-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 
 .section { padding: clamp(32px, 5vw, 56px) 0; }
 .page-head { margin: 28px 0 22px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
-.page-head h2 { font-size: clamp(1.45rem, 3.5vw, 1.95rem); margin-bottom: 4px; }
-.page-head p { color: var(--text-secondary); font-size: 0.92rem; }
-
 .features-grid, .help-grid, .cmd-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(265px, 1fr)); gap: 15px; }
-.card {
-  background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: var(--radius-md); padding: 20px; transition: all 0.22s var(--ease);
-}
-.card:hover { border-color: var(--border-strong); transform: translateY(-2px); background: var(--bg-card-hover); }
-.svg-badge {
-  width: 42px; height: 42px; border-radius: 11px;
-  background: var(--brand-soft); border: 1px solid var(--brand-border);
-  color: #a5b4fc; display: grid; place-items: center; margin-bottom: 14px;
-}
+.card, .panel-box, .doc-section { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 20px; margin-bottom: 16px; }
+.svg-badge { width: 42px; height: 42px; border-radius: 11px; background: var(--brand-soft); border: 1px solid var(--brand-border); color: #a5b4fc; display: grid; place-items: center; margin-bottom: 14px; }
 .svg-badge svg { width: 20px; height: 20px; }
-.svg-badge.sm { width: 34px; height: 34px; border-radius: 9px; margin-bottom: 0; flex-shrink: 0; }
-.svg-badge.sm svg { width: 16px; height: 16px; }
-.card h3 { font-size: 1.05rem; margin-bottom: 6px; }
-.card p { color: var(--text-secondary); font-size: 0.87rem; }
-
-/* Legal & About Documentation Pages */
+.svg-badge.sm { width: 34px; height: 34px; border-radius: 9px; margin-bottom: 0; }
 .doc-wrap { max-width: 900px; padding-bottom: 64px; }
-.doc-meta { font-size: 0.82rem; color: var(--text-muted); margin-top: 6px; }
-.doc-section {
-  background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: var(--radius-md); padding: clamp(18px, 3vw, 28px); margin-bottom: 18px;
-}
-.doc-section h3 { font-size: 1.15rem; margin-bottom: 10px; color: #f8fafc; }
-.doc-section h4 { font-size: 0.96rem; margin: 16px 0 6px; color: #cbd5e1; }
-.doc-section p { color: var(--text-secondary); font-size: 0.91rem; margin-bottom: 12px; }
-.doc-section p:last-child { margin-bottom: 0; }
-.doc-section ul { margin: 8px 0 12px 20px; color: var(--text-secondary); font-size: 0.9rem; }
-.doc-section li { margin-bottom: 6px; }
-.doc-callout {
-  background: var(--brand-soft); border: 1px solid var(--brand-border);
-  border-radius: var(--radius-sm); padding: 14px 16px; margin-top: 10px;
-  font-size: 0.88rem; color: #e0e7ff;
-}
+.doc-section p, .doc-section li { color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 10px; }
+.doc-section ul { margin-left: 20px; }
+.doc-callout { background: var(--brand-soft); border: 1px solid var(--brand-border); border-radius: var(--radius-sm); padding: 14px 16px; margin-top: 10px; font-size: 0.88rem; }
 .founder-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 14px; }
-.founder-card {
-  background: var(--bg-input); border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md); padding: 16px; display: flex; align-items: center; gap: 12px;
-}
-.founder-avatar {
-  width: 44px; height: 44px; border-radius: 12px; flex-shrink: 0;
-  background: var(--brand-soft); border: 1px solid var(--brand-border);
-  color: #a5b4fc; display: grid; place-items: center; font-weight: 800; font-size: 1rem;
-}
+.founder-card { background: var(--bg-input); border: 1px solid var(--border-strong); border-radius: var(--radius-md); padding: 16px; display: flex; align-items: center; gap: 12px; }
+.founder-avatar { width: 44px; height: 44px; border-radius: 12px; background: var(--brand-soft); border: 1px solid var(--brand-border); color: #a5b4fc; display: grid; place-items: center; font-weight: 800; }
 
-.cmd-card {
-  background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md);
-  padding: 16px 18px; display: flex; flex-direction: column; gap: 8px;
-}
-.cmd-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.cmd-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; }
+.cmd-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .cmd-name { color: #a5b4fc; font-family: 'JetBrains Mono', monospace; font-weight: 600; font-size: 0.9rem; background: var(--brand-soft); padding: 4px 9px; border-radius: 6px; border: 1px solid var(--brand-border); }
-.cmd-cat { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+.cmd-cat { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; color: var(--text-muted); }
 .cmd-desc { color: var(--text-secondary); font-size: 0.85rem; }
 .cmd-usage { font-size: 0.78rem; color: var(--text-muted); font-family: 'JetBrains Mono', monospace; }
 
 .filter-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
-.filter-tab {
-  padding: 7px 13px; border-radius: 8px; font-size: 0.82rem; font-weight: 600;
-  background: var(--bg-card); border: 1px solid var(--border); color: var(--text-secondary);
-  cursor: pointer; transition: 0.16s;
-}
+.filter-tab { padding: 7px 13px; border-radius: 8px; font-size: 0.82rem; font-weight: 600; background: var(--bg-card); border: 1px solid var(--border); color: var(--text-secondary); cursor: pointer; }
 .filter-tab.active { background: var(--brand-soft); border-color: var(--brand-border); color: #fff; }
 .search-box { position: relative; width: 100%; max-width: 280px; }
-.search-box svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--text-muted); pointer-events: none; }
-.search-box input {
-  width: 100%; padding: 9px 12px 9px 36px; border-radius: var(--radius-sm);
-  background: var(--bg-card); border: 1px solid var(--border); color: var(--text-primary); font-size: 0.86rem;
-}
-.search-box input:focus { outline: none; border-color: var(--brand); }
+.search-box svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--text-muted); }
+.search-box input { width: 100%; padding: 9px 12px 9px 36px; border-radius: var(--radius-sm); background: var(--bg-card); border: 1px solid var(--border); color: var(--text-primary); font-size: 0.86rem; }
 
 .server-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; padding-bottom: 24px; }
-.server-card {
-  background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column;
-  transition: transform 0.22s var(--ease), border-color 0.22s var(--ease);
-}
-.server-card:hover { border-color: var(--border-strong); transform: translateY(-3px); }
-.server-banner-strip { height: 52px; position: relative; overflow: hidden; background: linear-gradient(120deg, #171b29 0%, #1e1b4b 100%); border-bottom: 1px solid var(--border); }
+.server-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; }
+.server-banner-strip { height: 52px; background: linear-gradient(120deg, #171b29, #1e1b4b); border-bottom: 1px solid var(--border); overflow: hidden; }
 .server-banner-strip img { width: 100%; height: 100%; object-fit: cover; filter: blur(14px) brightness(0.45); transform: scale(1.2); }
 .server-body { padding: 0 18px 18px; display: flex; flex-direction: column; gap: 12px; flex: 1; }
-.server-head-row { display: flex; align-items: flex-end; justify-content: space-between; margin-top: -24px; position: relative; z-index: 2; }
-.server-pfp {
-  width: 54px; height: 54px; border-radius: 14px; flex-shrink: 0;
-  background: #1e2230; display: grid; place-items: center; font-weight: 800; font-size: 1.1rem;
-  overflow: hidden; border: 3px solid var(--bg-card);
-}
+.server-head-row { display: flex; align-items: flex-end; justify-content: space-between; margin-top: -24px; }
+.server-pfp { width: 54px; height: 54px; border-radius: 14px; background: #1e2230; display: grid; place-items: center; font-weight: 800; overflow: hidden; border: 3px solid var(--bg-card); }
 .server-pfp img { width: 100%; height: 100%; object-fit: cover; }
 .server-badge { font-size: 0.72rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: rgba(34,197,94,0.14); border: 1px solid rgba(34,197,94,0.32); color: #86efac; }
 .server-badge.setup { background: rgba(255,255,255,0.06); border-color: var(--border); color: var(--text-secondary); }
-.server-metrics {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: 0.82rem; color: var(--text-secondary);
-  padding: 8px 11px; border-radius: var(--radius-sm); background: var(--bg-input); border: 1px solid var(--border);
-}
-.metric-item { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; }
-.metric-item svg { width: 15px; height: 15px; color: var(--text-muted); flex-shrink: 0; }
+.server-metrics { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.82rem; color: var(--text-secondary); padding: 8px 11px; border-radius: var(--radius-sm); background: var(--bg-input); border: 1px solid var(--border); }
+.metric-item { display: inline-flex; align-items: center; gap: 7px; }
+.metric-item svg { width: 15px; height: 15px; color: var(--text-muted); }
 
-.empty-state {
-  grid-column: 1 / -1; text-align: center; padding: 52px 24px;
-  background: var(--bg-card); border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-lg); display: flex; flex-direction: column; align-items: center; gap: 12px;
-}
-.empty-state svg { width: 118px; height: auto; opacity: 0.9; }
-.empty-state h3 { font-size: 1.15rem; }
-.empty-state p { color: var(--text-secondary); font-size: 0.88rem; max-width: 400px; }
+.empty-state { grid-column: 1 / -1; text-align: center; padding: 52px 24px; background: var(--bg-card); border: 1px dashed var(--border-strong); border-radius: var(--radius-lg); display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.empty-state svg { width: 118px; }
 
 .dash-layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 66px); }
 .sidebar { background: var(--bg-surface); border-right: 1px solid var(--border); padding: 18px 12px; display: flex; flex-direction: column; gap: 6px; }
@@ -639,131 +616,66 @@ a { color: inherit; text-decoration: none; }
 .sidebar-guild .server-pfp { width: 38px; height: 38px; border-radius: 10px; border-width: 1px; font-size: 0.9rem; }
 .sidebar-nav { display: flex; flex-direction: column; gap: 3px; }
 .sidebar-label { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.09em; color: var(--text-muted); padding: 10px 12px 4px; font-weight: 700; }
-.side-btn {
-  display: flex; align-items: center; gap: 10px; width: 100%;
-  padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid transparent;
-  background: transparent; color: var(--text-secondary);
-  font-size: 0.87rem; font-weight: 500; cursor: pointer; text-align: left; white-space: nowrap;
-}
-.side-btn svg { width: 17px; height: 17px; flex-shrink: 0; }
-.side-btn:hover { background: rgba(255,255,255,0.05); color: var(--text-primary); }
+.side-btn { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid transparent; background: transparent; color: var(--text-secondary); font-size: 0.87rem; cursor: pointer; text-align: left; }
+.side-btn svg { width: 17px; height: 17px; }
 .side-btn.active { background: var(--brand-soft); border-color: var(--brand-border); color: #fff; font-weight: 600; }
 .dash-main { padding: clamp(20px, 3vw, 34px) clamp(16px, 4vw, 44px) 120px; max-width: 1100px; width: 100%; }
 
 .modules-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(265px, 1fr)); gap: 14px; }
 .module-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 18px; display: flex; flex-direction: column; gap: 12px; }
 .module-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.module-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.module-card p { font-size: 0.83rem; color: var(--text-secondary); }
+.module-title { display: flex; align-items: center; gap: 10px; }
 .switch { position: relative; display: inline-block; width: 46px; height: 26px; flex-shrink: 0; }
 .switch input { opacity: 0; width: 0; height: 0; }
-.slider { position: absolute; cursor: pointer; inset: 0; background: #232838; border: 1px solid var(--border-strong); transition: 0.25s var(--ease); border-radius: 999px; }
-.slider:before { position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px; background: #94a3b8; transition: 0.25s var(--ease); border-radius: 50%; }
+.slider { position: absolute; cursor: pointer; inset: 0; background: #232838; border: 1px solid var(--border-strong); transition: 0.25s; border-radius: 999px; }
+.slider:before { position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px; background: #94a3b8; transition: 0.25s; border-radius: 50%; }
 input:checked + .slider { background: var(--brand); border-color: var(--brand); }
 input:checked + .slider:before { transform: translateX(20px); background: #fff; }
 
-.panel-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: clamp(16px, 3vw, 24px); margin-bottom: 18px; }
-.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 14px; margin-top: 12px; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap: 16px; margin-top: 12px; }
 .field label { display: block; font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px; }
-.field input, .field textarea {
-  width: 100%; padding: 10px 12px; border-radius: var(--radius-sm);
-  background: var(--bg-input); border: 1px solid var(--border);
-  color: var(--text-primary); font-family: inherit; font-size: 0.88rem;
-}
-.field input:focus, .field textarea:focus { outline: none; border-color: var(--brand); }
+.field input, .field textarea { width: 100%; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--bg-input); border: 1px solid var(--border); color: var(--text-primary); font-family: inherit; font-size: 0.88rem; }
 
-.modal-backdrop {
-  position: fixed; inset: 0; background: rgba(0,0,0,0.72); backdrop-filter: blur(5px);
-  z-index: 200; display: none; align-items: center; justify-content: center; padding: 16px;
-}
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.72); z-index: 200; display: none; align-items: center; justify-content: center; padding: 16px; }
 .modal-backdrop.open { display: flex; }
-.modal-card {
-  width: 100%; max-width: 440px; background: var(--bg-surface);
-  border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
-  padding: 24px; text-align: center; box-shadow: var(--shadow-lg);
-}
-.spinner {
-  width: 34px; height: 34px; border: 3px solid rgba(255,255,255,0.12);
-  border-top-color: var(--brand); border-radius: 50%; margin: 0 auto 14px;
-  animation: spin 0.75s linear infinite;
-}
+.modal-card { width: 100%; max-width: 440px; background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); padding: 24px; text-align: center; }
+.spinner { width: 34px; height: 34px; border: 3px solid rgba(255,255,255,0.12); border-top-color: var(--brand); border-radius: 50%; margin: 0 auto 14px; animation: spin 0.75s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.coach-bubble {
-  position: fixed; z-index: 220; width: 290px; max-width: calc(100vw - 24px);
-  background: #171c2b; border: 1px solid var(--brand-border);
-  border-radius: var(--radius-md); padding: 16px; box-shadow: var(--shadow-lg);
-  display: none; animation: popIn 0.2s var(--ease);
-}
+.coach-bubble { position: fixed; z-index: 220; width: 290px; background: #171c2b; border: 1px solid var(--brand-border); border-radius: var(--radius-md); padding: 16px; display: none; }
 .coach-bubble.open { display: block; }
-.coach-step { font-size: 0.72rem; font-weight: 700; color: #a5b4fc; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 6px; }
-.coach-bubble h4 { font-size: 0.98rem; margin-bottom: 6px; }
-.coach-bubble p { font-size: 0.83rem; color: var(--text-secondary); margin-bottom: 14px; }
-.coach-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.coach-step { font-size: 0.72rem; font-weight: 700; color: #a5b4fc; text-transform: uppercase; margin-bottom: 6px; }
+.coach-actions { display: flex; justify-content: space-between; margin-top: 12px; }
 
 .save-bar {
   position: fixed; bottom: 18px; left: 50%; width: calc(100% - 28px); max-width: 560px;
   transform: translateX(-50%) translateY(calc(100% + 48px)); opacity: 0; pointer-events: none;
-  background: #141824; border: 1px solid var(--brand-border); padding: 12px 16px;
-  border-radius: var(--radius-md); box-shadow: var(--shadow-lg);
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-  z-index: 120; transition: transform 0.26s var(--ease), opacity 0.22s var(--ease);
+  background: #141824; border: 1px solid var(--brand-border); padding: 12px 16px; border-radius: var(--radius-md);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; z-index: 120;
+  transition: transform 0.26s, opacity 0.22s;
 }
 .save-bar.visible { transform: translateX(-50%) translateY(0); opacity: 1; pointer-events: auto; }
 .toast {
-  position: fixed; top: 80px; right: 20px; z-index: 250;
-  background: #141824; border: 1px solid rgba(34,197,94,0.4); color: #dcfce7;
-  padding: 11px 16px; border-radius: var(--radius-sm); font-size: 0.85rem; font-weight: 600;
-  display: flex; align-items: center; gap: 8px; box-shadow: var(--shadow-lg);
-  opacity: 0; transform: translateY(-10px); pointer-events: none; transition: 0.24s var(--ease);
+  position: fixed; top: 80px; right: 20px; z-index: 250; background: #141824; border: 1px solid rgba(34,197,94,0.4);
+  color: #dcfce7; padding: 11px 16px; border-radius: var(--radius-sm); font-size: 0.85rem; font-weight: 600;
+  display: flex; align-items: center; gap: 8px; opacity: 0; transform: translateY(-10px); pointer-events: none; transition: 0.24s;
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 
-/* Global Two-Column Footer (VELNO & LEGAL) */
-.site-footer {
-  border-top: 1px solid var(--border);
-  background: rgba(12, 14, 20, 0.72);
-  padding: 40px 0 28px;
-  margin-top: auto;
-}
-.footer-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(140px, 240px));
-  gap: 36px;
-  justify-content: flex-start;
-  margin-bottom: 28px;
-}
-.footer-col h4 {
-  font-size: 0.82rem;
-  font-weight: 800;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  color: #f8fafc;
-  margin-bottom: 14px;
-}
+.site-footer { border-top: 1px solid var(--border); background: rgba(12,14,20,0.72); padding: 40px 0 28px; margin-top: auto; }
+.footer-grid { display: grid; grid-template-columns: repeat(2, minmax(140px, 240px)); gap: 36px; margin-bottom: 28px; }
+.footer-col h4 { font-size: 0.82rem; font-weight: 800; letter-spacing: 0.09em; text-transform: uppercase; margin-bottom: 14px; }
 .footer-col ul { list-style: none; display: flex; flex-direction: column; gap: 9px; }
-.footer-link {
-  background: none; border: none; padding: 0;
-  color: var(--text-secondary); font-family: inherit; font-size: 0.9rem;
-  cursor: pointer; text-align: left; transition: color 0.16s var(--ease);
-}
-.footer-link:hover { color: #ffffff; }
-.footer-bottom {
-  border-top: 1px solid var(--border);
-  padding-top: 18px;
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
-  color: var(--text-muted); font-size: 0.82rem;
-}
+.footer-link { background: none; border: none; padding: 0; color: var(--text-secondary); font-family: inherit; font-size: 0.9rem; cursor: pointer; text-align: left; }
+.footer-link:hover { color: #fff; }
+.footer-bottom { border-top: 1px solid var(--border); padding-top: 18px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; color: var(--text-muted); font-size: 0.82rem; }
 
 @media (max-width: 840px) {
   .dash-layout { grid-template-columns: 1fr; }
   .sidebar { border-right: none; border-bottom: 1px solid var(--border); padding: 12px 14px; }
   .sidebar-label { display: none; }
-  .sidebar-nav { flex-direction: row; overflow-x: auto; gap: 6px; padding-bottom: 4px; scrollbar-width: none; }
-  .sidebar-nav::-webkit-scrollbar { display: none; }
+  .sidebar-nav { flex-direction: row; overflow-x: auto; gap: 6px; scrollbar-width: none; }
   .side-btn { width: auto; flex-shrink: 0; padding: 8px 12px; font-size: 0.82rem; }
-  .search-box { max-width: 100%; }
-  .footer-grid { gap: 24px; }
 }
 `;
 
@@ -796,7 +708,6 @@ function renderHTML() {
       </div>
       <button class="hamburger-btn" style="width:34px;height:34px;" onclick="toggleDrawer(false)">${ICONS.close}</button>
     </div>
-
     <div class="drawer-menu">
       <button class="drawer-item" data-nav="servers" onclick="drawerGo('servers')">${ICONS.grid} <span data-i18n="menu_setup">Velno Setup</span></button>
       <button class="drawer-item" data-nav="commands" onclick="drawerGo('commands')">${ICONS.terminal} <span data-i18n="menu_commands">Bot Commands</span></button>
@@ -804,9 +715,8 @@ function renderHTML() {
       <button class="drawer-item" data-nav="public" onclick="drawerGo('public')">${ICONS.compass} <span data-i18n="menu_public">Public Servers</span></button>
       <a class="drawer-item" href="${CONFIG.SUPPORT_URL}" target="_blank" rel="noopener">${ICONS.external} <span data-i18n="menu_support">Support Server</span></a>
       <div class="drawer-sep"></div>
-      <button class="drawer-item" id="drawer-profile-btn" data-nav="profile" onclick="drawerGo('profile')">${ICONS.user} <span data-i18n="menu_profile">Profile Settings</span></button>
+      <button class="drawer-item" data-nav="profile" onclick="drawerGo('profile')">${ICONS.user} <span data-i18n="menu_profile">Profile Settings</span></button>
     </div>
-
     <div class="drawer-footer">
       <div class="lang-dropdown" id="lang-dropdown"></div>
       <button class="lang-trigger" id="lang-trigger" onclick="toggleLangMenu(event)">
@@ -830,12 +740,10 @@ function renderHTML() {
     </div>
   </nav>
 
-  <!-- HELP SERVER GATE MODAL -->
-  <div class="modal-backdrop" id="help-modal">
-    <div class="modal-card" id="help-modal-body"></div>
-  </div>
+  <!-- HELP MODAL -->
+  <div class="modal-backdrop" id="help-modal"><div class="modal-card" id="help-modal-body"></div></div>
 
-  <!-- 3-STEP COACH MARK TOUR -->
+  <!-- 3-STEP COACH MARK -->
   <div class="coach-bubble" id="coach-bubble">
     <div class="coach-step" id="coach-step">1 of 3</div>
     <h4 id="coach-title">Protect Your Account</h4>
@@ -850,22 +758,13 @@ function renderHTML() {
   <main id="view-landing" class="view active">
     <section class="hero container">
       <div class="hero-banner" id="hero-banner-box"></div>
-      <div class="hero-pill"><span class="live-dot"></span> <span data-i18n="hero_pill">All Systems Operational &middot; Multi-Server Isolation</span></div>
-      <h1 data-i18n="hero_title">Complete Discord control.<br />Built for modern communities.</h1>
-      <p>${CONFIG.BOT_DESCRIPTION}</p>
+      <div class="hero-pill"><span class="live-dot"></span> <span data-i18n="hero_pill">All Systems Operational · Multi-Server Isolation</span></div>
+      <h1 data-i18n="hero_title">Complete Discord control. Built for modern communities.</h1>
+      <p data-i18n="hero_desc">${CONFIG.BOT_DESCRIPTION}</p>
       <div class="hero-cta">
         <a href="${CONFIG.BOT_INVITE}" target="_blank" rel="noopener" class="btn btn-primary">${ICONS.plus} <span data-i18n="btn_add">Add to Discord</span></a>
         <button class="btn btn-brand" onclick="openServersOrLogin()">${ICONS.grid} <span data-i18n="btn_setup">Velno Setup</span></button>
         <button class="btn btn-ghost" onclick="navigate('commands')">${ICONS.terminal} <span data-i18n="menu_commands">Bot Commands</span></button>
-      </div>
-    </section>
-
-    <section class="section container">
-      <div class="features-grid">
-        <div class="card"><div class="svg-badge">${ICONS.shield}</div><h3>Moderation Suite</h3><p>Timed mutes, warnings, bans, proof attachments, and case logs via <code>/mod</code> commands.</p></div>
-        <div class="card"><div class="svg-badge">${ICONS.ticket}</div><h3>Tickets &amp; Transcripts</h3><p>Multi-panel dropdowns, priority selectors, staff claiming, and exported HTML transcripts.</p></div>
-        <div class="card"><div class="svg-badge">${ICONS.apps}</div><h3>Staff Applications</h3><p>Modal forms, reviewer claiming, custom decision DMs, and auto-role assignment.</p></div>
-        <div class="card"><div class="svg-badge">${ICONS.staff}</div><h3>Staff Management &amp; LOA</h3><p>Promotions, demotions, strikes with expiry, and DM Leave of Absence requests.</p></div>
       </div>
     </section>
   </main>
@@ -873,14 +772,8 @@ function renderHTML() {
   <!-- 2. BOT COMMANDS VIEW -->
   <section id="view-commands" class="view container">
     <div class="page-head">
-      <div>
-        <h2>Bot Commands</h2>
-        <p>Every active Velno command for daily moderation, tickets, staff management, LOA, and quotas.</p>
-      </div>
-      <div class="search-box">
-        ${ICONS.search}
-        <input type="text" id="cmd-search" placeholder="Search commands..." oninput="renderCommands()" />
-      </div>
+      <div><h2 data-i18n="menu_commands">Bot Commands</h2><p>Every active Velno command for daily moderation, tickets, staff management, LOA, and quotas.</p></div>
+      <div class="search-box">${ICONS.search}<input type="text" id="cmd-search" placeholder="Search commands..." oninput="renderCommands()" /></div>
     </div>
     <div class="filter-tabs" style="margin-bottom:18px;" id="cmd-filters">
       <button class="filter-tab active" onclick="filterCmds('All', this)">All</button>
@@ -897,70 +790,32 @@ function renderHTML() {
   <!-- 3. HELP CENTER VIEW -->
   <section id="view-help" class="view container">
     <div class="page-head">
-      <div>
-        <h2>Help &amp; Support Center</h2>
-        <p>Everything you can get assistance with from the Velno team and community helpers.</p>
-      </div>
+      <div><h2 data-i18n="help_title">Help & Support Center</h2><p>Everything you can get assistance with from the Velno team.</p></div>
       <button class="btn btn-brand" onclick="triggerHelpGate()">${ICONS.help} Get Help Now</button>
     </div>
-
-    <div class="panel-box" style="margin-bottom:22px;">
-      <h3>Before opening a support request</h3>
-      <p style="color:var(--text-secondary); font-size:0.88rem; margin-top:6px;">
-        Clicking <strong>Get Help Now</strong> will verify whether your Discord account is a member of our official help server. If you are already inside, we will send you directly to the dedicated help channel. If not, you will be prompted to join first so our staff can ping you and resolve your issue smoothly.
-      </p>
-    </div>
-
-    <div class="help-grid" style="padding-bottom:48px;">
-      <div class="card"><div class="svg-badge">${ICONS.shield}</div><h3>Moderation &amp; Hierarchy Issues</h3><p>Fix missing permissions, mute role positioning, <code>/mod</code> command failures, or case log delivery errors.</p></div>
-      <div class="card"><div class="svg-badge">${ICONS.ticket}</div><h3>Ticket Panels &amp; Transcripts</h3><p>Troubleshoot dropdown menus, category limits, claiming permissions, or missing HTML transcript logs.</p></div>
-      <div class="card"><div class="svg-badge">${ICONS.apps}</div><h3>Staff Applications &amp; Decisions</h3><p>Help with modal form questions, eligibility checks, reviewer role pings, and automatic role assignment.</p></div>
-      <div class="card"><div class="svg-badge">${ICONS.staff}</div><h3>Staff Management &amp; Strikes</h3><p>Resolve issues with promotions, demotions, strike auto-expiration timers, or announcement channels.</p></div>
-      <div class="card"><div class="svg-badge">${ICONS.loa}</div><h3>LOA &amp; Role Backup Errors</h3><p>Assistance when DM wizards time out or backed-up roles fail to restore after an LOA ends.</p></div>
-      <div class="card"><div class="svg-badge">${ICONS.lock}</div><h3>Dashboard Login &amp; Passkeys</h3><p>Report OAuth2 login issues, server sync delays, device passkey problems, or feature requests directly to developers.</p></div>
-    </div>
+    <div class="panel-box"><p style="color:var(--text-secondary);font-size:0.88rem;">Clicking <strong>Get Help Now</strong> verifies whether your Discord account is in our official help server and redirects you straight to the help channel.</p></div>
   </section>
 
   <!-- 4. PUBLIC SERVERS VIEW -->
   <section id="view-public" class="view container">
     <div class="page-head">
-      <div>
-        <h2>Public Servers</h2>
-        <p>Discover top communities powered by Velno.</p>
-      </div>
-      <div class="search-box">
-        ${ICONS.search}
-        <input type="text" id="public-search" placeholder="Search public servers..." oninput="renderPublicServers()" />
-      </div>
-    </div>
-    <div class="filter-tabs" style="margin-bottom:18px;">
-      <button class="filter-tab active" onclick="filterPublic('all', this)">All Categories</button>
-      <button class="filter-tab" onclick="filterPublic('Gaming', this)">Gaming</button>
-      <button class="filter-tab" onclick="filterPublic('Community', this)">Community</button>
-      <button class="filter-tab" onclick="filterPublic('Development', this)">Development</button>
+      <div><h2 data-i18n="menu_public">Public Servers</h2><p>Discover top communities powered by Velno.</p></div>
+      <div class="search-box">${ICONS.search}<input type="text" id="public-search" placeholder="Search public servers..." oninput="renderPublicServers()" /></div>
     </div>
     <div class="server-grid" id="public-grid"></div>
-    <div style="text-align:center; padding-bottom:56px;" id="show-all-wrap">
-      <button class="btn btn-ghost" id="show-all-btn" onclick="toggleShowAllPublic()">Show All Servers</button>
-    </div>
+    <div style="text-align:center; padding-bottom:56px;" id="show-all-wrap"><button class="btn btn-ghost" id="show-all-btn" onclick="toggleShowAllPublic()">Show All Servers</button></div>
   </section>
 
   <!-- 5. VELNO SETUP (YOUR SERVERS) VIEW -->
   <section id="view-servers" class="view container">
     <div class="page-head">
-      <div>
-        <h2>Velno Setup &mdash; Your Servers</h2>
-        <p>Select a server you manage to toggle modules and configure settings.</p>
-      </div>
+      <div><h2 data-i18n="servers_title">Velno Setup — Your Servers</h2><p data-i18n="servers_sub">Select a server you manage to toggle modules and configure settings.</p></div>
       <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
-        <div class="search-box" style="max-width:210px;">
-          ${ICONS.search}
-          <input type="text" id="my-server-search" placeholder="Search your servers..." oninput="renderServerGrid()" />
-        </div>
+        <div class="search-box" style="max-width:210px;">${ICONS.search}<input type="text" id="my-server-search" placeholder="Search your servers..." oninput="renderServerGrid()" /></div>
         <div class="filter-tabs">
-          <button class="filter-tab active" data-filter="all" onclick="filterServers('all', this)">All</button>
-          <button class="filter-tab" data-filter="active" onclick="filterServers('active', this)">Velno Added</button>
-          <button class="filter-tab" data-filter="invite" onclick="filterServers('invite', this)">Add Bot</button>
+          <button class="filter-tab active" onclick="filterServers('all', this)">All</button>
+          <button class="filter-tab" onclick="filterServers('active', this)">Velno Added</button>
+          <button class="filter-tab" onclick="filterServers('invite', this)">Add Bot</button>
         </div>
         <button class="btn btn-ghost btn-sm" onclick="loadGuilds()">Refresh</button>
       </div>
@@ -968,7 +823,7 @@ function renderHTML() {
     <div class="server-grid" id="server-grid"></div>
   </section>
 
-  <!-- 6. PER-SERVER DASHBOARD -->
+  <!-- 6. PER-SERVER DASHBOARD WITH SCROLLABLE ROLE/CHANNEL PICKERS -->
   <section id="view-dashboard" class="view">
     <div class="dash-layout">
       <aside class="sidebar">
@@ -992,297 +847,118 @@ function renderHTML() {
       </aside>
       <div class="dash-main">
         <div id="tab-overview" class="dash-tab"><div class="modules-grid" id="modules-grid"></div></div>
+
         <div id="tab-moderation" class="dash-tab" style="display:none;">
-          <div class="panel-box"><h3>Moderation Settings</h3><div class="form-grid">
-            <div class="field"><label>Mod Log Channel ID</label><input data-cfg="mod_log_channel_id" placeholder="Channel ID" /></div>
-            <div class="field"><label>Mute Role ID</label><input data-cfg="mute_role_id" placeholder="Role ID" /></div>
-            <div class="field"><label>Mod Base Role ID</label><input data-cfg="mod_base_role_id" placeholder="Role ID" /></div>
-          </div></div>
+          <div class="panel-box"><h3>Moderation Settings</h3><p style="font-size:0.83rem;color:var(--text-secondary);">Pick channels and roles directly from your server.</p>
+            <div class="form-grid">
+              <div class="field"><label>Mod Log Channel</label><div class="picker-slot" data-cfg="mod_log_channel_id" data-kind="channel"></div></div>
+              <div class="field"><label>Mute Role</label><div class="picker-slot" data-cfg="mute_role_id" data-kind="role"></div></div>
+              <div class="field"><label>Mod Base Role</label><div class="picker-slot" data-cfg="mod_base_role_id" data-kind="role"></div></div>
+            </div>
+          </div>
         </div>
+
         <div id="tab-tickets" class="dash-tab" style="display:none;">
-          <div class="panel-box"><h3>Ticket Settings</h3><div class="form-grid">
-            <div class="field"><label>Category ID</label><input data-cfg="ticket_category_id" placeholder="Category ID" /></div>
-            <div class="field"><label>Transcript Channel ID</label><input data-cfg="transcript_channel_id" placeholder="Channel ID" /></div>
-          </div></div>
+          <div class="panel-box"><h3>Ticket Settings</h3>
+            <div class="form-grid">
+              <div class="field"><label>Ticket Category</label><div class="picker-slot" data-cfg="ticket_category_id" data-kind="category"></div></div>
+              <div class="field"><label>Transcript Channel</label><div class="picker-slot" data-cfg="transcript_channel_id" data-kind="channel"></div></div>
+            </div>
+          </div>
         </div>
+
         <div id="tab-applications" class="dash-tab" style="display:none;">
-          <div class="panel-box"><h3>Application Settings</h3><div class="form-grid">
-            <div class="field"><label>Review Channel ID</label><input data-cfg="app_review_channel_id" placeholder="Channel ID" /></div>
-            <div class="field"><label>Accept Auto-Role ID</label><input data-cfg="app_accept_role_id" placeholder="Role ID" /></div>
-          </div></div>
+          <div class="panel-box"><h3>Application Settings</h3>
+            <div class="form-grid">
+              <div class="field"><label>Review Channel</label><div class="picker-slot" data-cfg="app_review_channel_id" data-kind="channel"></div></div>
+              <div class="field"><label>Accept Auto-Role</label><div class="picker-slot" data-cfg="app_accept_role_id" data-kind="role"></div></div>
+            </div>
+          </div>
         </div>
+
         <div id="tab-management" class="dash-tab" style="display:none;">
-          <div class="panel-box"><h3>Staff &amp; LOA Settings</h3><div class="form-grid">
-            <div class="field"><label>Staff Announce Channel ID</label><input data-cfg="staff_announce_channel_id" placeholder="Channel ID" /></div>
-            <div class="field"><label>LOA Channel ID</label><input data-cfg="loa_channel_id" placeholder="Channel ID" /></div>
-          </div></div>
+          <div class="panel-box"><h3>Staff &amp; LOA Settings</h3>
+            <div class="form-grid">
+              <div class="field"><label>Staff Announce Channel</label><div class="picker-slot" data-cfg="staff_announce_channel_id" data-kind="channel"></div></div>
+              <div class="field"><label>LOA Channel</label><div class="picker-slot" data-cfg="loa_channel_id" data-kind="channel"></div></div>
+            </div>
+          </div>
         </div>
+
         <div id="tab-quotas" class="dash-tab" style="display:none;">
-          <div class="panel-box"><h3>Quota Settings</h3><div class="form-grid">
-            <div class="field"><label>Tracked Role ID</label><input data-cfg="quota_role_id" placeholder="Role ID" /></div>
-            <div class="field"><label>Min Weekly Messages</label><input type="number" data-cfg="quota_min_messages" placeholder="50" /></div>
-          </div></div>
+          <div class="panel-box"><h3>Quota Settings</h3>
+            <div class="form-grid">
+              <div class="field"><label>Tracked Staff Role</label><div class="picker-slot" data-cfg="quota_role_id" data-kind="role"></div></div>
+              <div class="field"><label>Min Weekly Messages</label><input type="number" data-cfg="quota_min_messages" placeholder="50" /></div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- 7. PROFILE SETTINGS & REAL DEVICE PASSKEY (WEBAUTHN) -->
+  <!-- 7. PROFILE SETTINGS -->
   <section id="view-profile" class="view container" style="max-width:780px; padding-bottom:64px;">
-    <div class="page-head">
-      <div><h2>Profile Settings</h2><p>Manage your Velno profile info, custom bio, password, and device passkey security.</p></div>
-    </div>
-
+    <div class="page-head"><div><h2 data-i18n="menu_profile">Profile Settings</h2><p>Manage your Velno profile info and device passkey security.</p></div></div>
     <div class="panel-box">
       <h3>General Profile</h3>
       <div class="form-grid">
         <div class="field"><label>Profile ID</label><input id="prof-id" readonly /></div>
         <div class="field"><label>Display Name</label><input id="prof-name" placeholder="Your display name" /></div>
       </div>
-      <div class="field" style="margin-top:12px;">
-        <label>Profile Bio</label>
-        <textarea id="prof-bio" placeholder="Tell communities about yourself..."></textarea>
-      </div>
+      <div class="field" style="margin-top:12px;"><label>Profile Bio</label><textarea id="prof-bio" placeholder="Tell communities about yourself..."></textarea></div>
       <button class="btn btn-brand btn-sm" style="margin-top:14px;" onclick="saveProfileGeneral()">Save Profile Info</button>
     </div>
-
-    <div class="panel-box" id="passkey-section">
+    <div class="panel-box">
       <h3>Set Password &amp; Device Passkey</h3>
-      <p style="color:var(--text-secondary); font-size:0.84rem; margin:4px 0 12px;">
-        Secured with your device's <strong>fingerprint, face lock, or screen lock PIN</strong> via Google Password Manager. Changing your password later requires verifying with your device passkey.
-      </p>
+      <p style="color:var(--text-secondary);font-size:0.84rem;margin:4px 0 12px;">Secured with your device's fingerprint, face lock, or screen lock PIN via Google Password Manager.</p>
       <div class="form-grid">
         <div class="field"><label>New Password</label><input type="password" id="prof-new-pw" placeholder="Enter a strong password" /></div>
-        <div class="field">
-          <label>Passkey Status</label>
-          <input id="prof-passkey-display" readonly placeholder="Not registered yet" />
-        </div>
+        <div class="field"><label>Passkey Status</label><input id="prof-passkey-display" readonly placeholder="Not registered yet" /></div>
       </div>
-      <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:14px;">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;">
         <button class="btn btn-brand btn-sm" onclick="saveProfilePassword()">${ICONS.fingerprint} Save Password &amp; Verify Passkey</button>
         <button class="btn btn-ghost btn-sm" onclick="testDevicePasskey()">Verify Device Passkey</button>
       </div>
     </div>
   </section>
 
-  <!-- 8. ABOUT VELNO BOT VIEW -->
+  <!-- 8. ABOUT VELNO BOT -->
   <section id="view-about" class="view container doc-wrap">
-    <div class="page-head">
-      <div>
-        <h2>About Velno Bot</h2>
-        <div class="doc-meta">Built for modern Discord communities, staff teams, and high-trust moderation.</div>
-      </div>
-    </div>
-
-    <div class="doc-section">
-      <h3>What is Velno?</h3>
-      <p>Velno is an all-in-one Discord server management, moderation, ticketing, staff application, and accountability bot designed to replace cluttered multi-bot setups with one fast, cohesive, and reliable platform. Whether you run a small private hangout, a competitive gaming community, or a large multi-tier staff network, Velno gives owners and administrators clean slash commands, structured embeds, and a responsive web dashboard powered by Cloudflare Workers.</p>
-      <p>Instead of juggling separate bots for punishments, transcripts, Leave of Absence (LOA) requests, and weekly activity quotas, Velno unifies every workflow under isolated per-server storage. Changes you make inside the dashboard stay dedicated to that server, protecting your configuration and giving your staff team predictable tools every single day.</p>
-    </div>
-
+    <div class="page-head"><div><h2>About Velno Bot</h2></div></div>
+    <div class="doc-section"><h3>What is Velno?</h3><p>Velno is an all-in-one Discord server management, moderation, ticketing, staff application, and accountability bot built on Cloudflare Workers.</p></div>
     <div class="doc-section">
       <h3>Founders &amp; Core Team</h3>
-      <p>Velno was founded, architected, and developed independently by:</p>
       <div class="founder-grid">
-        <div class="founder-card">
-          <div class="founder-avatar">DL</div>
-          <div>
-            <div style="font-weight:700; font-size:0.98rem;">daring_lynx_05522</div>
-            <div style="font-size:0.8rem; color:var(--text-secondary);">Co-Founder &amp; Developer</div>
-          </div>
-        </div>
-        <div class="founder-card">
-          <div class="founder-avatar">MS</div>
-          <div>
-            <div style="font-weight:700; font-size:0.98rem;">mr.severus.snape</div>
-            <div style="font-size:0.8rem; color:var(--text-secondary);">Co-Founder &amp; Developer</div>
-          </div>
-        </div>
+        <div class="founder-card"><div class="founder-avatar">DL</div><div><strong>daring_lynx_05522</strong><div style="font-size:0.8rem;color:var(--text-secondary);">Co-Founder &amp; Developer</div></div></div>
+        <div class="founder-card"><div class="founder-avatar">MS</div><div><strong>mr.severus.snape</strong><div style="font-size:0.8rem;color:var(--text-secondary);">Co-Founder &amp; Developer</div></div></div>
       </div>
-      <div class="doc-callout">
-        Need to reach the Velno team directly? Email us anytime at <a href="mailto:${CONFIG.CONTACT_EMAIL}" style="text-decoration:underline; font-weight:600;">${CONFIG.CONTACT_EMAIL}</a> or join our official Support Server.
-      </div>
-    </div>
-
-    <div class="doc-section">
-      <h3>Why Communities Choose Velno</h3>
-      <ul>
-        <li><strong>Structured Moderation:</strong> Full <code>/mod</code> command suite covering timed mutes, formal warnings, bans with proof attachments, and organized case logs.</li>
-        <li><strong>Complete Staff Lifecycle:</strong> Handle recruitment through interactive application modals, track promotions/demotions/strikes, automate DM LOA requests, and measure weekly quotas in one place.</li>
-        <li><strong>Support Ticketing &amp; Transcripts:</strong> Multi-panel ticket menus, priority handling, claiming workflows, and clean exported HTML transcripts.</li>
-        <li><strong>Edge-Hosted Dashboard:</strong> Fast loading across mobile and desktop devices with Discord OAuth2 sign-in and native WebAuthn device passkey support.</li>
-      </ul>
-      <div style="margin-top:18px;">
-        <a href="${CONFIG.BOT_INVITE}" target="_blank" rel="noopener" class="btn btn-brand">${ICONS.plus} Add Velno to Your Server</a>
-      </div>
+      <div class="doc-callout">Email: <a href="mailto:${CONFIG.CONTACT_EMAIL}" style="text-decoration:underline;">${CONFIG.CONTACT_EMAIL}</a></div>
+      <div style="margin-top:18px;"><a href="${CONFIG.BOT_INVITE}" target="_blank" rel="noopener" class="btn btn-brand">${ICONS.plus} Add Velno to Your Server</a></div>
     </div>
   </section>
 
-  <!-- 9. TERMS & CONDITIONS VIEW (ORIGINAL VELNO WORDING) -->
+  <!-- 9. TERMS & CONDITIONS -->
   <section id="view-terms" class="view container doc-wrap">
-    <div class="page-head">
-      <div>
-        <h2>Terms &amp; Conditions</h2>
-        <div class="doc-meta">Last Updated: December 2026 &middot; Contact: ${CONFIG.CONTACT_EMAIL}</div>
-      </div>
-    </div>
-
-    <div class="doc-section">
-      <h3>1. Introduction &amp; Agreement</h3>
-      <p>Welcome to Velno. These Terms &amp; Conditions ("Terms") govern your access to and use of the Velno Discord bot, the Velno web dashboard, our documentation, APIs, and any related services (collectively, the "Service") operated by the Velno development team (<strong>daring_lynx_05522</strong> and <strong>mr.severus.snape</strong>).</p>
-      <p>By inviting Velno to a Discord server, logging into the dashboard through Discord OAuth2, browsing our website, or executing any Velno command, you acknowledge that you have read, understood, and agreed to be bound by these Terms as well as our Privacy Policy and Cookies Policy. If you do not agree with any part of these Terms, you must discontinue use of the Service and remove Velno from any servers you administer.</p>
-    </div>
-
-    <div class="doc-section">
-      <h3>2. Key Essentials at a Glance</h3>
-      <p>Before diving into the full legal sections, here is a clear summary of what every server owner, moderator, and member should understand when using Velno:</p>
-      <ul>
-        <li><strong>Use Responsibly:</strong> You must follow both Discord's Terms of Service and these Velno Terms whenever interacting with the bot or dashboard.</li>
-        <li><strong>No Abuse or Overload:</strong> Do not spam commands, flood our web endpoints, exploit bugs, or attempt to scrape data from Velno.</li>
-        <li><strong>Server Admins Control Their Data:</strong> Server administrators are responsible for the configurations, application questions, ticket logs, and moderation rules they set up inside their communities.</li>
-        <li><strong>Availability:</strong> While we strive for consistent uptime, Velno is provided "as is" and features may be updated, maintained, or modified over time.</li>
-      </ul>
-    </div>
-
-    <div class="doc-section">
-      <h3>3. Platform Rules &amp; Conduct Guidelines</h3>
-      <p>When using Velno, you agree not to engage in any activity that harms the Service, other Discord communities, or the Velno team. Specifically, you must not:</p>
-      <ul>
-        <li>Use Velno to harass, threaten, doxx, impersonate, scam, or promote hate, violence, or illegal activity against any individual or group.</li>
-        <li>Attempt to bypass permission checks, hierarchy restrictions, rate limits, or dashboard authentication safeguards.</li>
-        <li>Upload, transmit, or configure malicious links, phishing URLs, malware, or deceptive embeds through Velno tickets, applications, or announcements.</li>
-        <li>Resell, redistribute, or misrepresent Velno as your own product without explicit written permission from the founders.</li>
-      </ul>
-    </div>
-
-    <div class="doc-section">
-      <h3>4. Heavy Usage &amp; Service Limits</h3>
-      <p>To keep Velno fast and stable for all communities, fair-usage standards apply to every server and user. Excessive use of the Service—such as intentionally triggering automated command loops, spamming ticket creation or application submissions, running stress tests against our bot, or generating unnatural traffic spikes—is strictly prohibited.</p>
-      <p>If a server or user places an unreasonable load on Velno infrastructure, we reserve the right to temporarily rate-limit, restrict specific modules, suspend dashboard access, or remove Velno from the offending server without prior notice.</p>
-    </div>
-
-    <div class="doc-section">
-      <h3>5. API Fair-Use &amp; Automated Access</h3>
-      <p>Our dashboard endpoints and internal APIs exist solely to power legitimate interactions through the official Velno web interface. Excessive use of the API—including sending scripted bursts of HTTP requests, polling endpoints in tight loops, attempting to reverse-engineer internal routes, or building unauthorized third-party clients that hammer our Cloudflare Workers—is forbidden.</p>
-    </div>
-
-    <div class="doc-section">
-      <h3>6. Automated Data Harvesting &amp; Scraping</h3>
-      <p>You may not use bots, crawlers, scrapers, headless browsers, or any automated tools to extract, copy, index, or harvest content from the Velno website, public server listings, command directories, or dashboard interfaces without prior written consent from the Velno team.</p>
-    </div>
-
-    <div class="doc-section">
-      <h3>7. Content Ownership &amp; Standards</h3>
-      <p><strong>Material on Velno:</strong> All original branding, logos, banners, dashboard layouts, custom SVG icons, source code, documentation, and written copy provided by Velno remain the intellectual property of the Velno team. Rights regarding content on Velno are strictly reserved. You may not copy, clone, or redistribute Velno's visual identity or code as your own.</p>
-      <p><strong>User &amp; Server Content:</strong> You retain ownership of the custom messages, application questions, ticket responses, and moderation reasons you create. By submitting them through Velno, you grant us a limited operational license solely to store, process, display, and deliver that content back to your server as part of the Service.</p>
-      <p><strong>Content Restrictions:</strong> You must not store or distribute unlawful, sexually explicit, infringing, defamatory, or severely harmful material using Velno's ticketing, transcript, logging, or profile features.</p>
-    </div>
-
-    <div class="doc-section">
-      <h3>8. Member Safety &amp; Safeguards</h3>
-      <p>We prioritize the protection and safety of users across every server using Velno. We encourage responsible moderation practices, clear server rules, and secure dashboard access through Discord OAuth2 and WebAuthn device passkeys. If you believe someone is using Velno to endanger a user, conduct scams, or violate Discord's safety policies, please report it immediately to our team so we can investigate and take appropriate action.</p>
-    </div>
-
-    <div class="doc-section">
-      <h3>9. Email Communication Guidelines &amp; Contact</h3>
-      <p>For legal inquiries, abuse reports, appeals, privacy requests, or formal support escalations, you may contact the Velno development team at:</p>
-      <div class="doc-callout">
-        <strong>Official Email:</strong> <a href="mailto:${CONFIG.CONTACT_EMAIL}" style="text-decoration:underline; font-weight:600;">${CONFIG.CONTACT_EMAIL}</a>
-      </div>
-      <p style="margin-top:12px;">When emailing our team, please include a clear subject line, your Discord username and User ID, any relevant Server IDs or timestamps, and clear screenshots if reporting a bug or abuse incident. Please do not send spam, repeated duplicate emails, executable attachments, or abusive language. Legitimate inquiries are typically reviewed by the team as promptly as possible.</p>
-    </div>
-
-    <div class="doc-section">
-      <h3>10. Changes &amp; Enforcement</h3>
-      <p>We reserve the right to update these Terms as Velno grows and introduces new modules. Continued use of Velno after an update indicates your acceptance of the revised Terms. Violation of any section above may result in a warning, feature restriction, permanent blacklist from Velno, or reporting to Discord Trust &amp; Safety where appropriate.</p>
-    </div>
+    <div class="page-head"><div><h2>Terms &amp; Conditions</h2><p>Last Updated: December 2026 · ${CONFIG.CONTACT_EMAIL}</p></div></div>
+    <div class="doc-section"><h3>1. Introduction &amp; Agreement</h3><p>These Terms govern your access to and use of the Velno Discord bot and web dashboard operated by daring_lynx_05522 and mr.severus.snape.</p></div>
+    <div class="doc-section"><h3>2. Key Essentials at a Glance</h3><ul><li>Follow both Discord's Terms of Service and these Velno Terms.</li><li>Do not spam commands, overload endpoints, or scrape data.</li><li>Server administrators control their own configurations and logs.</li></ul></div>
+    <div class="doc-section"><h3>3. Platform Rules, Heavy Usage &amp; API Fair-Use</h3><p>Excessive use of the Service, automated command loops, scripted API bursts, and data harvesting/scraping are strictly prohibited and may result in rate limits or suspension.</p></div>
+    <div class="doc-section"><h3>4. Content Ownership &amp; Member Safety</h3><p>Rights regarding original material on Velno are strictly reserved. Never store unlawful or harmful content through tickets, logs, or profiles.</p></div>
+    <div class="doc-section"><h3>5. Email Guidelines</h3><p>Contact <a href="mailto:${CONFIG.CONTACT_EMAIL}" style="text-decoration:underline;">${CONFIG.CONTACT_EMAIL}</a> with a clear subject line, User ID, and relevant Server IDs.</p></div>
   </section>
 
-  <!-- 10. PRIVACY POLICY VIEW -->
+  <!-- 10. PRIVACY POLICY -->
   <section id="view-privacy" class="view container doc-wrap">
-    <div class="page-head">
-      <div>
-        <h2>Privacy Policy</h2>
-        <div class="doc-meta">Last Updated: December 2026 &middot; Contact: ${CONFIG.CONTACT_EMAIL}</div>
-      </div>
-    </div>
-
-    <div class="doc-section">
-      <h3>1. Overview &amp; Commitment</h3>
-      <p>Your privacy matters to the Velno team. This Privacy Policy explains what information we collect when you use the Velno Discord bot and web dashboard, how we use that information to deliver server management features, how it is protected, and how you can request removal of your data.</p>
-    </div>
-
-    <div class="doc-section">
-      <h3>2. Information We Collect</h3>
-      <p>We only collect the minimum data needed for Velno to operate reliably:</p>
-      <ul>
-        <li><strong>Discord Account Identity:</strong> When you log into the dashboard via Discord OAuth2, we receive your Discord User ID, username, display name, avatar hash, and the list of servers you have access to (used solely to display your manageable servers and verify help-server membership).</li>
-        <li><strong>Server Configuration Data:</strong> Channel IDs, role IDs, module toggle states, embed preferences, welcome messages, ticket settings, application rules, LOA configurations, and quota targets configured by server administrators.</li>
-        <li><strong>Operational Bot Records:</strong> Moderation case logs (warnings, mutes, bans, reasons, optional proof references), ticket transcripts, application submissions, staff strikes, and quota counters where those modules are enabled by a server.</li>
-        <li><strong>Optional Profile &amp; Security Metadata:</strong> Custom display names, bios, and browser-managed WebAuthn passkey identifiers you choose to set up on the dashboard. We never see or store your actual fingerprint, face scan, or screen lock PIN—those remain strictly inside your device and Google Password Manager.</li>
-      </ul>
-    </div>
-
-    <div class="doc-section">
-      <h3>3. How We Use Your Data</h3>
-      <p>We use collected information strictly to:</p>
-      <ul>
-        <li>Authenticate your dashboard session and display servers where you hold management permissions.</li>
-        <li>Execute bot commands (such as <code>/mod</code>, tickets, applications, LOA, and quotas) and save your per-server settings.</li>
-        <li>Verify membership in the official Help server when you click <strong>Get Help Now</strong>.</li>
-        <li>Detect abuse, prevent spam or API overload, and maintain the reliability of the Service.</li>
-      </ul>
-      <p><strong>We never sell, rent, or trade your personal data to third parties or advertisers.</strong></p>
-    </div>
-
-    <div class="doc-section">
-      <h3>4. Data Storage, Security &amp; Retention</h3>
-      <p>Dashboard sessions are protected using HMAC-SHA256 signed cookies with <code>HttpOnly</code>, <code>Secure</code>, and <code>SameSite=Lax</code> flags. Server configurations and optional profile preferences are isolated per server ID or user ID when persisted via Cloudflare KV. We retain operational data only as long as necessary to provide the features enabled by your server or until a deletion request is fulfilled.</p>
-    </div>
-
-    <div class="doc-section">
-      <h3>5. Your Rights &amp; Data Deletion</h3>
-      <p>You may log out at any time to clear your session cookie, or remove Velno from your Discord server. To request permanent deletion of stored server settings or user profile data, email us at <a href="mailto:${CONFIG.CONTACT_EMAIL}" style="text-decoration:underline; font-weight:600;">${CONFIG.CONTACT_EMAIL}</a> with your Discord User ID and/or Server ID and proof of ownership.</p>
-    </div>
+    <div class="page-head"><div><h2>Privacy Policy</h2><p>Last Updated: December 2026 · ${CONFIG.CONTACT_EMAIL}</p></div></div>
+    <div class="doc-section"><h3>1. Information We Collect</h3><p>We collect Discord OAuth2 identity (User ID, username, avatar, guild list), server settings, and optional profile preferences. Actual fingerprints or PINs never leave your device.</p></div>
+    <div class="doc-section"><h3>2. Data Deletion</h3><p>Request permanent removal anytime at <a href="mailto:${CONFIG.CONTACT_EMAIL}" style="text-decoration:underline;">${CONFIG.CONTACT_EMAIL}</a>.</p></div>
   </section>
 
-  <!-- 11. COOKIES POLICY VIEW -->
+  <!-- 11. COOKIES POLICY -->
   <section id="view-cookies" class="view container doc-wrap">
-    <div class="page-head">
-      <div>
-        <h2>Cookies Policy</h2>
-        <div class="doc-meta">Last Updated: December 2026 &middot; Contact: ${CONFIG.CONTACT_EMAIL}</div>
-      </div>
-    </div>
-
-    <div class="doc-section">
-      <h3>1. What Are Cookies &amp; Local Storage?</h3>
-      <p>Cookies are small text files stored in your browser by websites you visit. Modern web apps also use <code>localStorage</code> inside your browser to remember non-sensitive preferences directly on your device without sending extra data to remote servers.</p>
-    </div>
-
-    <div class="doc-section">
-      <h3>2. Essential Cookies We Use</h3>
-      <p>Velno keeps cookies minimal and strictly functional—we do not use third-party advertising trackers or cross-site marketing cookies.</p>
-      <ul>
-        <li><strong><code>velno_session</code> (Essential, HttpOnly, Secure, SameSite=Lax):</strong> Created after you sign in with Discord OAuth2. This cryptographically signed cookie keeps you logged into the dashboard for up to 7 days so you do not have to re-authorize on every page refresh. Clicking <strong>Logout</strong> immediately deletes it.</li>
-      </ul>
-    </div>
-
-    <div class="doc-section">
-      <h3>3. Browser Local Storage</h3>
-      <p>To make your experience smooth across visits, Velno saves a few lightweight settings locally in your browser:</p>
-      <ul>
-        <li><strong><code>velno_lang</code>:</strong> Remembers your chosen interface language (e.g., EN, HI, FR, AR) from the menu dropdown.</li>
-        <li><strong><code>velno_coach_done</code>:</strong> Remembers when you have completed or dismissed the 3-step profile security tour so it does not repeat unnecessarily.</li>
-        <li><strong><code>velno_profile_&lt;id&gt;</code>:</strong> Caches your custom profile preferences and WebAuthn credential reference locally on your device.</li>
-      </ul>
-    </div>
-
-    <div class="doc-section">
-      <h3>4. Managing or Clearing Cookies</h3>
-      <p>You can clear cookies and local storage anytime through your browser settings. Please note that blocking or deleting the essential <code>velno_session</code> cookie will log you out of the dashboard and prevent you from loading or saving server configurations until you sign in again.</p>
-      <p>If you have questions about how Velno uses cookies, reach out to <a href="mailto:${CONFIG.CONTACT_EMAIL}" style="text-decoration:underline; font-weight:600;">${CONFIG.CONTACT_EMAIL}</a>.</p>
-    </div>
+    <div class="page-head"><div><h2>Cookies Policy</h2><p>Last Updated: December 2026 · ${CONFIG.CONTACT_EMAIL}</p></div></div>
+    <div class="doc-section"><h3>Essential Cookies &amp; Local Storage</h3><p>Velno uses only the essential <code>velno_session</code> signed cookie for Discord login, plus <code>localStorage</code> for your language preference (<code>velno_lang</code>) and coach mark state.</p></div>
   </section>
 
   <!-- Floating Save Bar -->
@@ -1294,7 +970,7 @@ function renderHTML() {
     </div>
   </div>
 
-  <!-- GLOBAL TWO-COLUMN FOOTER (ON EVERY PAGE) -->
+  <!-- GLOBAL TWO-COLUMN FOOTER -->
   <footer class="site-footer">
     <div class="container">
       <div class="footer-grid">
@@ -1303,8 +979,8 @@ function renderHTML() {
           <ul>
             <li><button class="footer-link" onclick="navigate('about')">Velno Bot</button></li>
             <li><a class="footer-link" href="${CONFIG.SUPPORT_URL}" target="_blank" rel="noopener">Support Server</a></li>
-            <li><button class="footer-link" onclick="navigate('help')">Help</button></li>
-            <li><button class="footer-link" onclick="navigate('commands')">Bot Commands</button></li>
+            <li><button class="footer-link" onclick="navigate('help')" data-i18n="menu_help">Help</button></li>
+            <li><button class="footer-link" onclick="navigate('commands')" data-i18n="menu_commands">Bot Commands</button></li>
           </ul>
         </div>
         <div class="footer-col">
@@ -1334,7 +1010,7 @@ function renderHTML() {
       { code: "JA", flag: "🇯🇵", name: "Japanese" },
       { code: "CH", flag: "🇨🇳", name: "Chinese" },
       { code: "SP", flag: "🇪🇸", name: "Spanish" },
-      { code: "DU", flag: "🇩🇪", name: "Dutch / German" },
+      { code: "DU", flag: "🇩🇪", name: "German / Dutch" },
       { code: "TU", flag: "🇹🇷", name: "Turkish" },
       { code: "AR", flag: "🇸🇦", name: "Arabic (Saudi Arabia)" },
       { code: "PT", flag: "🇧🇷", name: "Portuguese" },
@@ -1344,50 +1020,40 @@ function renderHTML() {
       { code: "ID", flag: "🇮🇩", name: "Indonesian" },
       { code: "VI", flag: "🇻🇳", name: "Vietnamese" },
       { code: "TH", flag: "🇹🇭", name: "Thai" },
-      { code: "PL", flag: "🇵🇱", name: "Polish" },
-      { code: "UK", flag: "🇺🇦", name: "Ukrainian" },
-      { code: "TL", flag: "🇵🇭", name: "Filipino" },
       { code: "BN", flag: "🇧🇩", name: "Bengali" },
-      { code: "MS", flag: "🇲🇾", name: "Malay" },
-      { code: "SV", flag: "🇸🇪", name: "Swedish" },
-      { code: "NO", flag: "🇳🇴", name: "Norwegian" },
-      { code: "DA", flag: "🇩🇰", name: "Danish" },
-      { code: "FI", flag: "🇫🇮", name: "Finnish" },
     ];
 
     const I18N = {
-      EN: { menu_setup: "Velno Setup", menu_commands: "Bot Commands", menu_help: "Help", menu_public: "Public Servers", menu_support: "Support Server", menu_profile: "Profile Settings", btn_login: "Login with Discord", btn_add: "Add to Discord", btn_setup: "Velno Setup" },
-      HI: { menu_setup: "वेलनो सेटअप", menu_commands: "बॉट कमांड्स", menu_help: "मदद", menu_public: "पब्लिक सर्वर", menu_support: "सपोर्ट सर्वर", menu_profile: "प्रोफ़ाइल सेटिंग्स", btn_login: "डिस्कॉर्ड लॉगिन", btn_add: "डिस्कॉर्ड में जोड़ें", btn_setup: "वेलनो सेटअप" },
-      FR: { menu_setup: "Configuration", menu_commands: "Commandes", menu_help: "Aide", menu_public: "Serveurs Publics", menu_support: "Serveur Support", menu_profile: "Profil", btn_login: "Connexion Discord", btn_add: "Ajouter à Discord", btn_setup: "Configuration" },
-      SP: { menu_setup: "Configurar Velno", menu_commands: "Comandos", menu_help: "Ayuda", menu_public: "Servidores Públicos", menu_support: "Soporte", menu_profile: "Perfil", btn_login: "Entrar con Discord", btn_add: "Añadir a Discord", btn_setup: "Configurar" },
-      AR: { menu_setup: "إعداد فيلنو", menu_commands: "الأوامر", menu_help: "مساعدة", menu_public: "الخوادم العامة", menu_support: "خادم الدعم", menu_profile: "الملف الشخصي", btn_login: "تسجيل الدخول", btn_add: "إضافة إلى ديسكورد", btn_setup: "إعداد فيلنو" },
+      EN: { menu_setup: "Velno Setup", menu_commands: "Bot Commands", menu_help: "Help", menu_public: "Public Servers", menu_support: "Support Server", menu_profile: "Profile Settings", btn_login: "Login with Discord", btn_add: "Add to Discord", btn_setup: "Velno Setup", hero_pill: "All Systems Operational · Multi-Server Isolation", hero_title: "Complete Discord control. Built for modern communities.", servers_title: "Velno Setup — Your Servers", servers_sub: "Select a server you manage to toggle modules and configure settings.", help_title: "Help & Support Center" },
+      HI: { menu_setup: "वेलनो सेटअप", menu_commands: "बॉट कमांड्स", menu_help: "मदद", menu_public: "पब्लिक सर्वर", menu_support: "सपोर्ट सर्वर", menu_profile: "प्रोफ़ाइल सेटिंग्स", btn_login: "डिस्कॉर्ड लॉगिन", btn_add: "डिस्कॉर्ड में जोड़ें", btn_setup: "वेलनो सेटअप", hero_pill: "सभी सिस्टम चालू · मल्टी-सर्वर सुरक्षा", hero_title: "डिस्कॉर्ड का पूरा नियंत्रण। आधुनिक समुदायों के लिए।", servers_title: "वेलनो सेटअप — आपके सर्वर", servers_sub: "मॉड्यूल चालू/बंद करने के लिए अपना सर्वर चुनें।", help_title: "मदद और सहायता केंद्र" },
+      FR: { menu_setup: "Configuration", menu_commands: "Commandes", menu_help: "Aide", menu_public: "Serveurs Publics", menu_support: "Serveur Support", menu_profile: "Profil", btn_login: "Connexion Discord", btn_add: "Ajouter à Discord", btn_setup: "Configuration", hero_pill: "Tous les systèmes opérationnels", hero_title: "Contrôle complet de Discord pour vos communautés.", servers_title: "Configuration — Vos Serveurs", servers_sub: "Sélectionnez un serveur à configurer.", help_title: "Centre d'aide" },
+      SP: { menu_setup: "Configurar Velno", menu_commands: "Comandos", menu_help: "Ayuda", menu_public: "Servidores Públicos", menu_support: "Soporte", menu_profile: "Perfil", btn_login: "Entrar con Discord", btn_add: "Añadir a Discord", btn_setup: "Configurar", hero_pill: "Todos los sistemas operativos", hero_title: "Control total de Discord para comunidades modernas.", servers_title: "Configurar — Tus Servidores", servers_sub: "Selecciona un servidor para configurar módulos.", help_title: "Centro de Ayuda" },
+      AR: { menu_setup: "إعداد فيلنو", menu_commands: "الأوامر", menu_help: "مساعدة", menu_public: "الخوادم العامة", menu_support: "خادم الدعم", menu_profile: "الملف الشخصي", btn_login: "تسجيل الدخول", btn_add: "إضافة إلى ديسكورد", btn_setup: "إعداد فيلنو", hero_pill: "جميع الأنظمة تعمل بنجاح", hero_title: "تحكم كامل في ديسكورد لمجتمعك.", servers_title: "إعداد فيلنو — خوادمك", servers_sub: "اختر خادماً لتفعيل وإدارة الإعدادات.", help_title: "مركز المساعدة" },
+      JA: { menu_setup: "Velno 設定", menu_commands: "コマンド一覧", menu_help: "ヘルプ", menu_public: "公開サーバー", menu_support: "サポートサーバー", menu_profile: "プロフィール設定", btn_login: "Discordでログイン", btn_add: "Discordに追加", btn_setup: "Velno 設定", hero_pill: "全システム正常稼働中", hero_title: "モダンなコミュニティのための完全なDiscord管理。", servers_title: "Velno 設定 — あなたのサーバー", servers_sub: "管理するサーバーを選択してください。", help_title: "ヘルプセンター" },
+      CH: { menu_setup: "Velno 设置", menu_commands: "机器人指令", menu_help: "帮助", menu_public: "公开服务器", menu_support: "支持服务器", menu_profile: "个人资料设置", btn_login: "使用 Discord 登录", btn_add: "添加到 Discord", btn_setup: "Velno 设置", hero_pill: "所有系统正常运行", hero_title: "为现代社区打造的完整 Discord 控制。", servers_title: "Velno 设置 — 你的服务器", servers_sub: "选择一个服务器以管理模块和设置。", help_title: "帮助中心" },
+      DU: { menu_setup: "Velno Setup", menu_commands: "Befehle", menu_help: "Hilfe", menu_public: "Öffentliche Server", menu_support: "Support-Server", menu_profile: "Profileinstellungen", btn_login: "Mit Discord anmelden", btn_add: "Zu Discord hinzufügen", btn_setup: "Velno Setup", hero_pill: "Alle Systeme betriebsbereit", hero_title: "Vollständige Discord-Kontrolle für moderne Communitys.", servers_title: "Velno Setup — Deine Server", servers_sub: "Wähle einen Server zum Konfigurieren.", help_title: "Hilfe-Center" },
+      TU: { menu_setup: "Velno Kurulumu", menu_commands: "Komutlar", menu_help: "Yardım", menu_public: "Genel Sunucular", menu_support: "Destek Sunucusu", menu_profile: "Profil Ayarları", btn_login: "Discord ile Giriş", btn_add: "Discord'a Ekle", btn_setup: "Velno Kurulumu", hero_pill: "Tüm Sistemler Çalışıyor", hero_title: "Modern topluluklar için tam Discord kontrolü.", servers_title: "Velno Kurulumu — Sunucuların", servers_sub: "Ayarlamak için bir sunucu seç.", help_title: "Yardım Merkezi" },
     };
 
     const COMMANDS = [
-      { name: "/mod mute", cat: "Moderation", usage: "/mod mute @user [duration] [reason]", desc: "Temporarily mute a member with automatic unmute expiration and mod log entry." },
-      { name: "/mod unmute", cat: "Moderation", usage: "/mod unmute @user [reason]", desc: "Remove an active mute immediately and notify the mod log channel." },
-      { name: "/mod warn", cat: "Moderation", usage: "/mod warn @user [reason]", desc: "Issue a formal warning logged to the user's server moderation history." },
-      { name: "/mod ban", cat: "Moderation", usage: "/mod ban @user [reason] [proof]", desc: "Ban a member from the server with optional screenshot proof attachment." },
-      { name: "/ticket close", cat: "Tickets", usage: "/ticket close [reason]", desc: "Close the current ticket and generate a downloadable HTML transcript." },
-      { name: "/ticket claim", cat: "Tickets", usage: "/ticket claim", desc: "Assign yourself as the active staff handler for the ticket." },
-      { name: "/apply", cat: "Applications", usage: "/apply", desc: "Open the interactive multi-step staff application form." },
-      { name: "/application review", cat: "Applications", usage: "/application review <id>", desc: "Claim, accept, or deny a pending staff application with custom DM feedback." },
-      { name: "/promote", cat: "Management", usage: "/promote @staff @role [reason]", desc: "Promote a staff member and post an official announcement embed." },
-      { name: "/demote", cat: "Management", usage: "/demote @staff @role [reason]", desc: "Demote a staff member with automatic hierarchy validation and logging." },
-      { name: "/strike", cat: "Management", usage: "/strike @staff <severity> [reason]", desc: "Issue a timed staff strike with automatic expiration tracking." },
-      { name: "/loa request", cat: "LOA", usage: "/loa request", desc: "Start the guided DM wizard to submit a Leave of Absence request." },
-      { name: "/loa list", cat: "LOA", usage: "/loa list", desc: "View all currently active approved staff LOAs and return dates." },
-      { name: "/quota check", cat: "Quotas", usage: "/quota check [@user]", desc: "Check weekly message and moderation action quota progress." },
-      { name: "/quota leaderboard", cat: "Quotas", usage: "/quota leaderboard", desc: "Display the top staff members by weekly quota activity." },
+      { name: "/mod mute", cat: "Moderation", usage: "/mod mute @user [duration] [reason]", desc: "Temporarily mute a member with automatic unmute expiration." },
+      { name: "/mod unmute", cat: "Moderation", usage: "/mod unmute @user [reason]", desc: "Remove an active mute immediately." },
+      { name: "/mod warn", cat: "Moderation", usage: "/mod warn @user [reason]", desc: "Issue a formal warning logged to moderation history." },
+      { name: "/mod ban", cat: "Moderation", usage: "/mod ban @user [reason] [proof]", desc: "Ban a member with optional screenshot proof." },
+      { name: "/ticket close", cat: "Tickets", usage: "/ticket close [reason]", desc: "Close the current ticket and save HTML transcript." },
+      { name: "/ticket claim", cat: "Tickets", usage: "/ticket claim", desc: "Claim ownership of the active ticket." },
+      { name: "/apply", cat: "Applications", usage: "/apply", desc: "Open the interactive staff application form." },
+      { name: "/promote", cat: "Management", usage: "/promote @staff @role [reason]", desc: "Promote a staff member with announcement embed." },
+      { name: "/demote", cat: "Management", usage: "/demote @staff @role [reason]", desc: "Demote a staff member with logging." },
+      { name: "/strike", cat: "Management", usage: "/strike @staff <severity> [reason]", desc: "Issue a timed staff strike." },
+      { name: "/loa request", cat: "LOA", usage: "/loa request", desc: "Start the guided DM wizard for a Leave of Absence." },
+      { name: "/quota check", cat: "Quotas", usage: "/quota check [@user]", desc: "Check weekly message and moderation quotas." },
     ];
 
     const PUBLIC_SERVERS = [
       { id: "pub1", name: "Velno Support Hub", cat: "Community", online: 142, total: 890, invite: VELNO_CFG.SUPPORT_URL },
       { id: "pub2", name: "BloxVerse Trading", cat: "Gaming", online: 418, total: 3120, invite: VELNO_CFG.HELP_SERVER_INVITE },
       { id: "pub3", name: "DevCraft Studio", cat: "Development", online: 96, total: 640, invite: VELNO_CFG.SUPPORT_URL },
-      { id: "pub4", name: "Apex Esports Lounge", cat: "Gaming", online: 274, total: 1980, invite: VELNO_CFG.SUPPORT_URL },
-      { id: "pub5", name: "Skyline Hangout", cat: "Community", online: 189, total: 1450, invite: VELNO_CFG.SUPPORT_URL },
-      { id: "pub6", name: "CloudCode Lab", cat: "Development", online: 73, total: 510, invite: VELNO_CFG.SUPPORT_URL },
     ];
 
     const MODULES = [
@@ -1403,9 +1069,9 @@ function renderHTML() {
     let allGuilds = [];
     let currentFilter = "all";
     let currentCmdCat = "All";
-    let currentPubCat = "all";
     let showAllPublic = false;
     let currentGuild = null;
+    let guildResources = { channels: [], roles: [] };
     let originalCfg = {};
     let draftCfg = {};
     let coachStep = 0;
@@ -1433,10 +1099,7 @@ function renderHTML() {
       document.getElementById("drawer-backdrop").classList.toggle("open", open);
       if (!open) document.getElementById("lang-dropdown").classList.remove("open");
     }
-    function drawerGo(view) {
-      toggleDrawer(false);
-      navigate(view);
-    }
+    function drawerGo(view) { toggleDrawer(false); navigate(view); }
 
     function initLanguages() {
       const dd = document.getElementById("lang-dropdown");
@@ -1464,7 +1127,7 @@ function renderHTML() {
     function applyLang(code) {
       const lang = LANGUAGES.find(l => l.code === code) || LANGUAGES[0];
       document.getElementById("lang-current").textContent = lang.flag + " " + lang.code;
-      const dict = I18N[code] || I18N.EN;
+      const dict = { ...I18N.EN, ...(I18N[code] || {}) };
       document.querySelectorAll("[data-i18n]").forEach(el => {
         const k = el.getAttribute("data-i18n");
         if (dict[k]) el.textContent = dict[k];
@@ -1473,8 +1136,7 @@ function renderHTML() {
 
     function navigate(viewName) {
       document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
-      const target = document.getElementById("view-" + viewName) || document.getElementById("view-landing");
-      target.classList.add("active");
+      (document.getElementById("view-" + viewName) || document.getElementById("view-landing")).classList.add("active");
       document.querySelectorAll(".drawer-item").forEach(i => i.classList.toggle("active", i.getAttribute("data-nav") === viewName));
       setSaveBar(false);
       if (viewName === "servers") {
@@ -1486,46 +1148,36 @@ function renderHTML() {
       if (viewName === "profile") loadProfile();
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
-    function openServersOrLogin() {
-      if (currentUser) navigate("servers");
-      else showLoginPrompt();
-    }
+    function openServersOrLogin() { currentUser ? navigate("servers") : showLoginPrompt(); }
     function showLoginPrompt() {
       document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
       document.getElementById("view-servers").classList.add("active");
       document.getElementById("server-grid").innerHTML =
-        '<div class="empty-state">' + VELNO_ICONS.emptyServers +
-          '<h3>Sign in to manage servers</h3>' +
-          '<p>Authorize with Discord once to view your servers and toggle Velno modules.</p>' +
-          '<a href="/login" class="btn btn-brand" style="margin-top:8px;">Login with Discord</a>' +
-        '</div>';
+        '<div class="empty-state">' + VELNO_ICONS.emptyServers + '<h3>Sign in to manage servers</h3><p>Authorize with Discord once to view your servers.</p><a href="/login" class="btn btn-brand">Login with Discord</a></div>';
     }
 
     async function triggerHelpGate() {
       const modal = document.getElementById("help-modal");
       const body = document.getElementById("help-modal-body");
       modal.classList.add("open");
-      body.innerHTML = '<div class="spinner"></div><h3>Checking server membership...</h3><p style="color:var(--text-secondary);font-size:0.86rem;margin-top:6px;">Verifying if your Discord account is in the Velno Help server.</p>';
-
+      body.innerHTML = '<div class="spinner"></div><h3>Checking server membership...</h3>';
       if (!currentUser) {
-        body.innerHTML = '<h3>Sign in required</h3><p style="color:var(--text-secondary);font-size:0.86rem;margin:8px 0 18px;">Please log in with Discord so we can verify your membership before teleporting you to the help channel.</p><div style="display:flex;gap:8px;justify-content:center;"><button class="btn btn-ghost btn-sm" onclick="closeHelpModal()">Cancel</button><a href="/login" class="btn btn-brand btn-sm">Login with Discord</a></div>';
+        body.innerHTML = '<h3>Sign in required</h3><p style="margin:10px 0 18px;color:var(--text-secondary);">Log in with Discord first.</p><a href="/login" class="btn btn-brand btn-sm">Login with Discord</a>';
         return;
       }
-
       try {
-        const res = await fetch("/api/check-help-server");
+        const res = await fetch("/api/check-help-server?_t=" + Date.now());
         const data = await res.json();
         if (data.in_server) {
-          body.innerHTML = '<div class="spinner"></div><h3>Verified! Teleporting...</h3><p style="color:var(--text-secondary);font-size:0.86rem;margin-top:6px;">Opening the official help channel now.</p>';
-          setTimeout(() => { window.location.href = VELNO_CFG.HELP_CHANNEL_URL; }, 1100);
+          body.innerHTML = '<div class="spinner"></div><h3>Verified! Teleporting...</h3>';
+          setTimeout(() => { window.location.href = VELNO_CFG.HELP_CHANNEL_URL; }, 1000);
         } else {
-          body.innerHTML = '<h3>Join the Help Server First</h3><p style="color:var(--text-secondary);font-size:0.86rem;margin:8px 0 18px;">You are not in the Velno Help server yet. Join first, then return here to jump straight to the support channel.</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;"><button class="btn btn-ghost btn-sm" onclick="closeHelpModal()">Close</button><a href="' + VELNO_CFG.HELP_SERVER_INVITE + '" target="_blank" rel="noopener" class="btn btn-brand btn-sm">Join Help Server</a></div>';
+          body.innerHTML = '<h3>Join the Help Server First</h3><p style="margin:10px 0 18px;color:var(--text-secondary);">Join first, then try again.</p><a href="' + VELNO_CFG.HELP_SERVER_INVITE + '" target="_blank" class="btn btn-brand btn-sm">Join Help Server</a>';
         }
       } catch {
-        body.innerHTML = '<h3>Verification Error</h3><p style="color:var(--text-secondary);font-size:0.86rem;margin:8px 0 18px;">Could not verify membership right now. You can join the help server directly.</p><div style="display:flex;gap:8px;justify-content:center;"><button class="btn btn-ghost btn-sm" onclick="closeHelpModal()">Close</button><a href="' + VELNO_CFG.HELP_SERVER_INVITE + '" target="_blank" rel="noopener" class="btn btn-brand btn-sm">Join Help Server</a></div>';
+        body.innerHTML = '<h3>Verification Error</h3><a href="' + VELNO_CFG.HELP_SERVER_INVITE + '" target="_blank" class="btn btn-brand btn-sm">Join Help Server</a>';
       }
     }
-    function closeHelpModal() { document.getElementById("help-modal").classList.remove("open"); }
 
     function filterCmds(cat, btn) {
       currentCmdCat = cat;
@@ -1535,155 +1187,207 @@ function renderHTML() {
     }
     function renderCommands() {
       const q = (document.getElementById("cmd-search")?.value || "").toLowerCase();
-      const grid = document.getElementById("cmd-grid");
       const list = COMMANDS.filter(c => (currentCmdCat === "All" || c.cat === currentCmdCat) && (!q || c.name.toLowerCase().includes(q) || c.desc.toLowerCase().includes(q)));
-      if (!list.length) {
-        grid.innerHTML = '<div class="empty-state">' + VELNO_ICONS.emptyServers + '<h3>No matching commands</h3><p>Try searching for a different command or category.</p></div>';
-        return;
-      }
-      grid.innerHTML = list.map(c =>
-        '<div class="cmd-card">' +
-          '<div class="cmd-top"><span class="cmd-name">' + c.name + '</span><span class="cmd-cat">' + c.cat + '</span></div>' +
-          '<div class="cmd-desc">' + c.desc + '</div>' +
-          '<div class="cmd-usage">' + c.usage + '</div>' +
-        '</div>'
+      document.getElementById("cmd-grid").innerHTML = list.map(c =>
+        '<div class="cmd-card"><div class="cmd-top"><span class="cmd-name">' + c.name + '</span><span class="cmd-cat">' + c.cat + '</span></div><div class="cmd-desc">' + c.desc + '</div><div class="cmd-usage">' + c.usage + '</div></div>'
       ).join("");
     }
-
-    function filterPublic(cat, btn) {
-      currentPubCat = cat;
-      document.querySelectorAll("#view-public .filter-tab").forEach(b => b.classList.remove("active"));
-      if (btn) btn.classList.add("active");
-      renderPublicServers();
-    }
-    function toggleShowAllPublic() {
-      showAllPublic = !showAllPublic;
-      document.getElementById("show-all-btn").textContent = showAllPublic ? "Show Less" : "Show All Servers";
-      renderPublicServers();
-    }
+    function toggleShowAllPublic() { showAllPublic = !showAllPublic; renderPublicServers(); }
     function renderPublicServers() {
       const q = (document.getElementById("public-search")?.value || "").toLowerCase();
-      const grid = document.getElementById("public-grid");
-      const filtered = PUBLIC_SERVERS.filter(s => (currentPubCat === "all" || s.cat === currentPubCat) && (!q || s.name.toLowerCase().includes(q)));
-      const list = showAllPublic ? filtered : filtered.slice(0, 3);
-      document.getElementById("show-all-wrap").style.display = filtered.length > 3 ? "block" : "none";
-
-      if (!list.length) {
-        grid.innerHTML = '<div class="empty-state">' + VELNO_ICONS.emptyServers + '<h3>No public servers found</h3><p>Try clearing your search filter or check back soon.</p></div>';
-        return;
-      }
-      grid.innerHTML = list.map(s =>
-        '<div class="server-card">' +
-          '<div class="server-banner-strip"></div>' +
-          '<div class="server-body">' +
-            '<div class="server-head-row"><div class="server-pfp">' + s.name.slice(0, 2).toUpperCase() + '</div><span class="server-badge">' + s.cat + '</span></div>' +
-            '<div style="font-weight:700;font-size:1.02rem;">' + s.name + '</div>' +
-            '<div class="server-metrics"><span class="metric-item"><span class="live-dot"></span>' + s.online + ' Online</span><span class="metric-item">' + VELNO_ICONS.users + s.total.toLocaleString() + ' Members</span></div>' +
-            '<a class="btn btn-brand btn-sm" href="' + s.invite + '" target="_blank" rel="noopener">Join Server</a>' +
-          '</div>' +
-        '</div>'
+      const list = PUBLIC_SERVERS.filter(s => !q || s.name.toLowerCase().includes(q));
+      document.getElementById("public-grid").innerHTML = list.map(s =>
+        '<div class="server-card"><div class="server-banner-strip"></div><div class="server-body"><div class="server-head-row"><div class="server-pfp">' + s.name.slice(0,2).toUpperCase() + '</div><span class="server-badge">' + s.cat + '</span></div><div style="font-weight:700;">' + s.name + '</div><div class="server-metrics"><span class="metric-item"><span class="live-dot"></span>' + s.online + ' Online</span><span class="metric-item">' + VELNO_ICONS.users + s.total.toLocaleString() + ' Members</span></div><a class="btn btn-brand btn-sm" href="' + s.invite + '" target="_blank">Join Server</a></div></div>'
       ).join("");
     }
 
     async function checkAuth() {
       try {
-        const res = await fetch("/api/me");
+        const res = await fetch("/api/me?_t=" + Date.now());
         const data = await res.json();
         if (data.authenticated && data.user) {
           currentUser = data.user;
-          const avatarUrl = currentUser.avatar
-            ? "https://cdn.discordapp.com/avatars/" + currentUser.id + "/" + currentUser.avatar + ".png?size=64"
-            : "https://cdn.discordapp.com/embed/avatars/0.png";
+          const avatarUrl = currentUser.avatar ? "https://cdn.discordapp.com/avatars/" + currentUser.id + "/" + currentUser.avatar + ".png?size=64" : "https://cdn.discordapp.com/embed/avatars/0.png";
           document.getElementById("nav-auth-area").innerHTML =
-            '<div class="user-pill" id="top-profile-pill" onclick="toggleUserMenu(event)">' +
-              '<img src="' + avatarUrl + '" alt="avatar" />' +
-              '<span style="font-size:0.84rem;font-weight:600;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(currentUser.global_name) + '</span>' +
-              '<div class="user-dropdown" id="user-dropdown">' +
-                '<button onclick="navigate(\\'profile\\')">Profile Settings</button>' +
-                '<button onclick="navigate(\\'servers\\')">Velno Setup</button>' +
-                '<a href="/logout" class="danger">Logout</a>' +
-              '</div>' +
-            '</div>';
+            '<div class="user-pill" onclick="toggleUserMenu(event)"><img src="' + avatarUrl + '" /><span style="font-size:0.84rem;font-weight:600;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(currentUser.global_name) + '</span><div class="user-dropdown" id="user-dropdown"><button onclick="navigate(\\'profile\\')">Profile Settings</button><button onclick="navigate(\\'servers\\')">Velno Setup</button><a href="/logout">Logout</a></div></div>';
           if (window.location.hash === "#servers") navigate("servers");
-          if (!localStorage.getItem("velno_coach_done")) startCoachTour();
         }
       } catch {}
     }
-
-    function toggleUserMenu(e) {
-      e.stopPropagation();
-      const dd = document.getElementById("user-dropdown");
-      if (dd) dd.classList.toggle("open");
-    }
+    function toggleUserMenu(e) { e.stopPropagation(); document.getElementById("user-dropdown")?.classList.toggle("open"); }
     document.addEventListener("click", () => {
-      const dd = document.getElementById("user-dropdown");
-      if (dd) dd.classList.remove("open");
+      document.getElementById("user-dropdown")?.classList.remove("open");
+      document.querySelectorAll(".picker-menu.open").forEach(m => m.classList.remove("open"));
+      document.querySelectorAll(".picker-btn.open").forEach(b => b.classList.remove("open"));
     });
 
-    function startCoachTour() { coachStep = 1; renderCoachStep(); }
-    function nextCoachStep() {
-      if (coachStep === 1) {
-        coachStep = 2;
-        toggleDrawer(true);
-        renderCoachStep();
-      } else if (coachStep === 2) {
-        coachStep = 3;
-        toggleDrawer(false);
-        navigate("profile");
-        renderCoachStep();
-      } else {
-        dismissCoach();
-      }
+    function escapeHtml(str) { return String(str || "").replace(/[&<>"']/g, s => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[s])); }
+    function guildIconUrl(g) { return g.icon ? "https://cdn.discordapp.com/icons/" + g.id + "/" + g.icon + ".png?size=128" : null; }
+    function guildIconHtml(g) { const u = guildIconUrl(g); return u ? '<img src="' + u + '" />' : escapeHtml((g.name || "S").slice(0,2).toUpperCase()); }
+    function filterServers(filter, btn) {
+      currentFilter = filter;
+      document.querySelectorAll("#view-servers .filter-tab").forEach(t => t.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      renderServerGrid();
     }
-    function dismissCoach() {
-      localStorage.setItem("velno_coach_done", "1");
-      document.getElementById("coach-bubble").classList.remove("open");
-    }
-    function renderCoachStep() {
-      const bubble = document.getElementById("coach-bubble");
-      const stepEl = document.getElementById("coach-step");
-      const titleEl = document.getElementById("coach-title");
-      const textEl = document.getElementById("coach-text");
-      const btn = document.getElementById("coach-next-btn");
-      bubble.classList.add("open");
 
-      if (coachStep === 1) {
-        stepEl.textContent = "1 of 3";
-        titleEl.textContent = "Set a Profile Password";
-        textEl.textContent = "Your Discord profile is ready. Let's secure it with your device fingerprint, face lock, or screen PIN.";
-        btn.textContent = "Next";
-        bubble.style.top = "78px"; bubble.style.right = "16px"; bubble.style.left = "auto"; bubble.style.bottom = "auto";
-      } else if (coachStep === 2) {
-        stepEl.textContent = "2 of 3";
-        titleEl.textContent = "Open Profile Settings";
-        textEl.textContent = "Tap Profile Settings inside the top-left menu anytime to customize your profile or manage passkey security.";
-        btn.textContent = "Go There";
-        bubble.style.top = "260px"; bubble.style.left = "16px"; bubble.style.right = "auto"; bubble.style.bottom = "auto";
-      } else {
-        stepEl.textContent = "3 of 3";
-        titleEl.textContent = "Secure with Device Passkey";
-        textEl.textContent = "Set your password here and confirm with your phone's fingerprint, face unlock, or PIN via Google Password Manager.";
-        btn.textContent = "Got It";
-        bubble.style.bottom = "24px"; bubble.style.right = "20px"; bubble.style.top = "auto"; bubble.style.left = "auto";
+    async function loadGuilds() {
+      const grid = document.getElementById("server-grid");
+      grid.innerHTML = '<p style="color:var(--text-muted);">Fetching your servers from Discord...</p>';
+      try {
+        const res = await fetch("/api/guilds?_t=" + Date.now(), { cache: "no-store" });
+        if (res.status === 401) { currentUser = null; showLoginPrompt(); return; }
+        const data = await res.json();
+        allGuilds = data.guilds || [];
+        renderServerGrid();
+      } catch {
+        grid.innerHTML = '<div class="empty-state">' + VELNO_ICONS.emptyServers + '<h3>Failed to load servers</h3></div>';
       }
     }
 
-    // ─── Real WebAuthn Passkey (Fingerprint / Face Lock / Screen PIN) ───────
-    function randomBytes(len = 32) {
-      const arr = new Uint8Array(len);
-      crypto.getRandomValues(arr);
-      return arr;
-    }
-    function bufToB64(buf) {
-      return btoa(String.fromCharCode(...new Uint8Array(buf)));
-    }
-    function b64ToBuf(b64) {
-      return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    function renderServerGrid() {
+      const grid = document.getElementById("server-grid");
+      const q = (document.getElementById("my-server-search")?.value || "").toLowerCase();
+      const filtered = allGuilds.filter(g => {
+        if (currentFilter === "active" && g.bot_in_guild !== true) return false;
+        if (currentFilter === "invite" && g.bot_in_guild !== false) return false;
+        if (q && !g.name.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      if (!filtered.length) {
+        grid.innerHTML = '<div class="empty-state">' + VELNO_ICONS.emptyServers + '<h3>No servers found</h3></div>';
+        return;
+      }
+      grid.innerHTML = filtered.map(g => {
+        const inServer = g.bot_in_guild !== false;
+        const inviteUrl = VELNO_CFG.BOT_INVITE + "&guild_id=" + g.id;
+        return '<div class="server-card"><div class="server-banner-strip">' + (guildIconUrl(g) ? '<img src="' + guildIconUrl(g) + '" />' : '') + '</div><div class="server-body"><div class="server-head-row"><div class="server-pfp">' + guildIconHtml(g) + '</div><span class="server-badge ' + (inServer ? "" : "setup") + '">' + (inServer ? "Velno Active" : "Not Added") + '</span></div><div style="font-weight:700;">' + escapeHtml(g.name) + '</div><div class="server-metrics"><span class="metric-item"><span class="live-dot"></span>' + (g.online_count ?? "—") + ' Online</span><span class="metric-item">' + VELNO_ICONS.users + (g.member_count ?? "—") + ' Members</span></div>' +
+          (inServer
+            ? '<button class="btn btn-brand btn-sm" onclick=\\'openGuild(' + JSON.stringify(g).replace(/'/g, "&#39;") + ')\\'>Manage Dashboard</button>'
+            : '<a class="btn btn-primary btn-sm" href="' + inviteUrl + '" target="_blank" rel="noopener">' + VELNO_ICONS.plus + ' Add Velno</a>') +
+        '</div></div>';
+      }).join("");
     }
 
-    function getLocalProfile() {
-      try { return JSON.parse(localStorage.getItem("velno_profile_" + (currentUser?.id || "guest")) || "{}"); } catch { return {}; }
+    function switchTab(tabId, btn) {
+      document.querySelectorAll(".dash-tab").forEach(t => t.style.display = "none");
+      document.getElementById("tab-" + tabId).style.display = "block";
+      document.querySelectorAll(".side-btn").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
     }
+
+    async function openGuild(guild) {
+      currentGuild = guild;
+      document.getElementById("side-guild-icon").innerHTML = guildIconHtml(guild);
+      document.getElementById("side-guild-name").textContent = guild.name;
+      document.getElementById("side-guild-meta").textContent = guild.member_count ? guild.member_count.toLocaleString() + " members" : "ID: " + guild.id;
+      navigate("dashboard");
+      switchTab("overview", document.querySelector('.side-btn[data-tab="overview"]'));
+
+      try {
+        const [cfgRes, resRes] = await Promise.all([
+          fetch("/api/config/" + guild.id + "?_t=" + Date.now()),
+          fetch("/api/guild/" + guild.id + "/resources?_t=" + Date.now()),
+        ]);
+        const cfgData = await cfgRes.json();
+        guildResources = await resRes.json();
+        originalCfg = cfgData.config || { modules: { moderation: true, tickets: true, applications: true, management: true, loa: true, quotas: true } };
+      } catch {
+        originalCfg = { modules: { moderation: true, tickets: true, applications: true, management: true, loa: true, quotas: true } };
+        guildResources = { channels: [], roles: [] };
+      }
+      draftCfg = JSON.parse(JSON.stringify(originalCfg));
+      renderModules();
+      renderPickers();
+      syncInputs();
+      setSaveBar(false);
+    }
+
+    function renderModules() {
+      draftCfg.modules = draftCfg.modules || {};
+      document.getElementById("modules-grid").innerHTML = MODULES.map(m => {
+        const isOn = draftCfg.modules[m.id] !== false;
+        return '<div class="module-card"><div class="module-head"><div class="module-title"><div class="svg-badge sm">' + VELNO_ICONS[m.icon] + '</div><h4>' + m.name + '</h4></div><label class="switch"><input type="checkbox" ' + (isOn ? "checked" : "") + ' onchange="draftCfg.modules[\\'' + m.id + '\\']=this.checked;setSaveBar(true);" /><span class="slider"></span></label></div><p>' + m.desc + '</p></div>';
+      }).join("");
+    }
+
+    // Build scrollable custom dropdown pickers with downward caret for roles & channels
+    function renderPickers() {
+      document.querySelectorAll(".picker-slot").forEach(slot => {
+        const cfgKey = slot.getAttribute("data-cfg");
+        const kind = slot.getAttribute("data-kind");
+        const currentVal = String(draftCfg[cfgKey] || "");
+
+        let items = [];
+        if (kind === "role") {
+          items = (guildResources.roles || []).map(r => ({ id: r.id, label: "@" + r.name, color: r.color }));
+        } else if (kind === "category") {
+          items = (guildResources.channels || []).filter(c => c.type === 4).map(c => ({ id: c.id, label: c.name, color: null }));
+        } else {
+          items = (guildResources.channels || []).filter(c => c.type !== 4).map(c => ({ id: c.id, label: "#" + c.name, color: null }));
+        }
+
+        const selected = items.find(i => i.id === currentVal);
+        const btnLabel = selected
+          ? (selected.color ? '<span class="picker-dot" style="background:' + selected.color + ';"></span>' : '') + escapeHtml(selected.label)
+          : (items.length ? "Select " + kind + "..." : "No " + kind + "s found (check bot token)");
+
+        slot.innerHTML =
+          '<div class="picker-wrap">' +
+            '<button type="button" class="picker-btn" onclick="togglePicker(event, this)">' +
+              '<span class="picker-btn-label">' + btnLabel + '</span>' + VELNO_ICONS.chevronDown +
+            '</button>' +
+            '<div class="picker-menu">' +
+              '<button type="button" class="picker-opt" onclick="selectPicker(\\'' + cfgKey + '\\', \\'\\', this)">None</button>' +
+              items.map(it =>
+                '<button type="button" class="picker-opt ' + (it.id === currentVal ? "selected" : "") + '" onclick="selectPicker(\\'' + cfgKey + '\\', \\'' + it.id + '\\', this)">' +
+                  (it.color ? '<span class="picker-dot" style="background:' + it.color + ';"></span>' : '') +
+                  escapeHtml(it.label) +
+                '</button>'
+              ).join("") +
+            '</div>' +
+          '</div>';
+      });
+    }
+
+    function togglePicker(e, btn) {
+      e.stopPropagation();
+      const menu = btn.nextElementSibling;
+      const wasOpen = menu.classList.contains("open");
+      document.querySelectorAll(".picker-menu.open").forEach(m => m.classList.remove("open"));
+      document.querySelectorAll(".picker-btn.open").forEach(b => b.classList.remove("open"));
+      if (!wasOpen) { menu.classList.add("open"); btn.classList.add("open"); }
+    }
+
+    function selectPicker(cfgKey, val, optEl) {
+      draftCfg[cfgKey] = val;
+      setSaveBar(true);
+      renderPickers();
+    }
+
+    function syncInputs() {
+      document.querySelectorAll("input[data-cfg]").forEach(el => {
+        const k = el.getAttribute("data-cfg");
+        el.value = draftCfg[k] ?? "";
+        el.oninput = () => { draftCfg[k] = el.value; setSaveBar(true); };
+      });
+    }
+
+    function setSaveBar(show) { document.getElementById("save-bar").classList.toggle("visible", show); }
+    function resetUnsaved() { draftCfg = JSON.parse(JSON.stringify(originalCfg)); renderModules(); renderPickers(); syncInputs(); setSaveBar(false); }
+    async function saveGuildConfig() {
+      if (!currentGuild) return;
+      try {
+        const res = await fetch("/api/config/" + currentGuild.id, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draftCfg) });
+        if (res.ok) { originalCfg = JSON.parse(JSON.stringify(draftCfg)); setSaveBar(false); showToast("Saved settings for " + currentGuild.name); }
+      } catch {}
+    }
+
+    // Profile & WebAuthn Passkey
+    function randomBytes(len = 32) { const arr = new Uint8Array(len); crypto.getRandomValues(arr); return arr; }
+    function bufToB64(buf) { return btoa(String.fromCharCode(...new Uint8Array(buf))); }
+    function b64ToBuf(b64) { return Uint8Array.from(atob(b64), c => c.charCodeAt(0)); }
+    function getLocalProfile() { try { return JSON.parse(localStorage.getItem("velno_profile_" + (currentUser?.id || "guest")) || "{}"); } catch { return {}; } }
     function loadProfile() {
       if (!currentUser) { showLoginPrompt(); return; }
       const p = getLocalProfile();
@@ -1701,208 +1405,48 @@ function renderHTML() {
       fetch("/api/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p) }).catch(() => {});
       showToast("Profile info saved");
     }
-
     async function registerDevicePasskey() {
-      if (!window.PublicKeyCredential) {
-        showToast("Your browser does not support WebAuthn passkeys");
-        return false;
-      }
+      if (!window.PublicKeyCredential) { showToast("WebAuthn not supported"); return false; }
       try {
         const credential = await navigator.credentials.create({
           publicKey: {
             challenge: randomBytes(32),
             rp: { name: "Velno Dashboard", id: location.hostname },
-            user: {
-              id: new TextEncoder().encode(currentUser.id),
-              name: currentUser.username,
-              displayName: currentUser.global_name || currentUser.username,
-            },
-            pubKeyCredParams: [
-              { alg: -7, type: "public-key" },
-              { alg: -257, type: "public-key" },
-            ],
-            authenticatorSelection: {
-              authenticatorAttachment: "platform",
-              userVerification: "required",
-              residentKey: "preferred",
-            },
+            user: { id: new TextEncoder().encode(currentUser.id), name: currentUser.username, displayName: currentUser.global_name || currentUser.username },
+            pubKeyCredParams: [{ alg: -7, type: "public-key" }, { alg: -257, type: "public-key" }],
+            authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required", residentKey: "preferred" },
             timeout: 60000,
           },
         });
-        const p = getLocalProfile();
-        p.passkeyId = bufToB64(credential.rawId);
-        p.hasPasskey = true;
+        const p = getLocalProfile(); p.passkeyId = bufToB64(credential.rawId); p.hasPasskey = true;
         localStorage.setItem("velno_profile_" + currentUser.id, JSON.stringify(p));
-        fetch("/api/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p) }).catch(() => {});
         document.getElementById("prof-passkey-display").value = "Saved in Google Password Manager";
-        showToast("Device passkey created!");
-        return true;
-      } catch {
-        showToast("Passkey cancelled or not available");
-        return false;
-      }
+        showToast("Device passkey created!"); return true;
+      } catch { showToast("Passkey cancelled"); return false; }
     }
-
     async function verifyDevicePasskey() {
-      const p = getLocalProfile();
-      if (!p.passkeyId) return true;
+      const p = getLocalProfile(); if (!p.passkeyId) return true;
       try {
-        await navigator.credentials.get({
-          publicKey: {
-            challenge: randomBytes(32),
-            allowCredentials: [
-              { id: b64ToBuf(p.passkeyId), type: "public-key", transports: ["internal"] },
-            ],
-            userVerification: "required",
-            timeout: 60000,
-          },
-        });
+        await navigator.credentials.get({ publicKey: { challenge: randomBytes(32), allowCredentials: [{ id: b64ToBuf(p.passkeyId), type: "public-key", transports: ["internal"] }], userVerification: "required", timeout: 60000 } });
         return true;
-      } catch {
-        showToast("Fingerprint / PIN verification failed");
-        return false;
-      }
+      } catch { showToast("Verification failed"); return false; }
     }
-
     async function testDevicePasskey() {
       if (!currentUser) return;
       const p = getLocalProfile();
-      if (!p.hasPasskey) {
-        await registerDevicePasskey();
-      } else {
-        const ok = await verifyDevicePasskey();
-        if (ok) showToast("Device passkey verified!");
-      }
+      if (!p.hasPasskey) await registerDevicePasskey();
+      else if (await verifyDevicePasskey()) showToast("Device passkey verified!");
     }
-
     async function saveProfilePassword() {
       if (!currentUser) return;
       const p = getLocalProfile();
       const newPw = document.getElementById("prof-new-pw").value;
       if (!newPw || newPw.length < 4) { showToast("Password must be at least 4 characters"); return; }
-
-      if (p.hasPasskey) {
-        const verified = await verifyDevicePasskey();
-        if (!verified) return;
-      } else {
-        const created = await registerDevicePasskey();
-        if (!created) return;
-      }
-
-      p.hasPassword = true;
-      p.passwordSetAt = Date.now();
-      localStorage.setItem("velno_profile_" + currentUser.id, JSON.stringify(p));
-      fetch("/api/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p) }).catch(() => {});
+      if (p.hasPasskey) { if (!(await verifyDevicePasskey())) return; }
+      else { if (!(await registerDevicePasskey())) return; }
+      p.hasPassword = true; localStorage.setItem("velno_profile_" + currentUser.id, JSON.stringify(p));
       document.getElementById("prof-new-pw").value = "";
       showToast("Password updated & secured with passkey!");
-    }
-
-    // Manageable Servers Grid
-    function escapeHtml(str) { return String(str || "").replace(/[&<>"']/g, s => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[s])); }
-    function guildIconUrl(g) { return g.icon ? "https://cdn.discordapp.com/icons/" + g.id + "/" + g.icon + ".png?size=128" : null; }
-    function guildIconHtml(g) {
-      const url = guildIconUrl(g);
-      return url ? '<img src="' + url + '" alt="" />' : escapeHtml((g.name || "S").split(/\\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase());
-    }
-    function filterServers(filter, btn) {
-      currentFilter = filter;
-      document.querySelectorAll("#view-servers .filter-tab").forEach(t => t.classList.remove("active"));
-      if (btn) btn.classList.add("active");
-      renderServerGrid();
-    }
-    async function loadGuilds() {
-      const grid = document.getElementById("server-grid");
-      grid.innerHTML = '<p style="color:var(--text-muted);">Fetching your servers from Discord...</p>';
-      try {
-        const res = await fetch("/api/guilds");
-        if (res.status === 401) { currentUser = null; showLoginPrompt(); return; }
-        const data = await res.json();
-        allGuilds = data.guilds || [];
-        renderServerGrid();
-      } catch {
-        grid.innerHTML = '<div class="empty-state">' + VELNO_ICONS.emptyServers + '<h3>Failed to load servers</h3><p>Please tap Refresh to try again.</p></div>';
-      }
-    }
-    function renderServerGrid() {
-      const grid = document.getElementById("server-grid");
-      const q = (document.getElementById("my-server-search")?.value || "").toLowerCase();
-      const filtered = allGuilds.filter(g => {
-        if (currentFilter === "active" && g.bot_in_guild !== true) return false;
-        if (currentFilter === "invite" && g.bot_in_guild !== false) return false;
-        if (q && !g.name.toLowerCase().includes(q)) return false;
-        return true;
-      });
-      if (!filtered.length) {
-        grid.innerHTML = '<div class="empty-state">' + VELNO_ICONS.emptyServers + '<h3>No servers found</h3><p>We could not find any servers matching your filter. Try switching to All or inviting Velno.</p></div>';
-        return;
-      }
-      grid.innerHTML = filtered.map(g => {
-        const inServer = g.bot_in_guild !== false;
-        const onlineText = g.online_count !== null ? g.online_count.toLocaleString() + " Online" : "Online";
-        const totalText = g.member_count !== null ? g.member_count.toLocaleString() + " Members" : "Manager";
-        const inviteUrl = VELNO_CFG.BOT_INVITE + "&guild_id=" + g.id;
-        return '<div class="server-card">' +
-          '<div class="server-banner-strip">' + (guildIconUrl(g) ? '<img src="' + guildIconUrl(g) + '" alt="" />' : '') + '</div>' +
-          '<div class="server-body">' +
-            '<div class="server-head-row"><div class="server-pfp">' + guildIconHtml(g) + '</div><span class="server-badge ' + (inServer ? "" : "setup") + '">' + (inServer ? "Velno Active" : "Not Added") + '</span></div>' +
-            '<div style="font-weight:700;">' + escapeHtml(g.name) + '</div>' +
-            '<div class="server-metrics"><span class="metric-item"><span class="live-dot"></span>' + onlineText + '</span><span class="metric-item">' + VELNO_ICONS.users + totalText + '</span></div>' +
-            (inServer
-              ? '<button class="btn btn-brand btn-sm" onclick=\\'openGuild(' + JSON.stringify(g).replace(/'/g, "&#39;") + ')\\'>Manage Dashboard</button>'
-              : '<a class="btn btn-primary btn-sm" href="' + inviteUrl + '" target="_blank" rel="noopener">' + VELNO_ICONS.plus + ' Add Velno</a>') +
-          '</div>' +
-        '</div>';
-      }).join("");
-    }
-
-    function switchTab(tabId, btn) {
-      document.querySelectorAll(".dash-tab").forEach(t => t.style.display = "none");
-      document.getElementById("tab-" + tabId).style.display = "block";
-      document.querySelectorAll(".side-btn").forEach(b => b.classList.remove("active"));
-      if (btn) btn.classList.add("active");
-    }
-    async function openGuild(guild) {
-      currentGuild = guild;
-      document.getElementById("side-guild-icon").innerHTML = guildIconHtml(guild);
-      document.getElementById("side-guild-name").textContent = guild.name;
-      document.getElementById("side-guild-meta").textContent = guild.member_count ? guild.member_count.toLocaleString() + " members" : "ID: " + guild.id;
-      navigate("dashboard");
-      switchTab("overview", document.querySelector('.side-btn[data-tab="overview"]'));
-      try {
-        const res = await fetch("/api/config/" + guild.id);
-        const data = await res.json();
-        originalCfg = data.config || { modules: { moderation: true, tickets: true, applications: true, management: true, loa: true, quotas: true } };
-      } catch {
-        originalCfg = { modules: { moderation: true, tickets: true, applications: true, management: true, loa: true, quotas: true } };
-      }
-      draftCfg = JSON.parse(JSON.stringify(originalCfg));
-      renderModules();
-      syncInputs();
-      setSaveBar(false);
-    }
-    function renderModules() {
-      const grid = document.getElementById("modules-grid");
-      draftCfg.modules = draftCfg.modules || {};
-      grid.innerHTML = MODULES.map(m => {
-        const isOn = draftCfg.modules[m.id] !== false;
-        return '<div class="module-card"><div class="module-head"><div class="module-title"><div class="svg-badge sm">' + VELNO_ICONS[m.icon] + '</div><h4>' + m.name + '</h4></div><label class="switch"><input type="checkbox" ' + (isOn ? "checked" : "") + ' onchange="draftCfg.modules[\\'' + m.id + '\\']=this.checked;setSaveBar(true);" /><span class="slider"></span></label></div><p>' + m.desc + '</p></div>';
-      }).join("");
-    }
-    function syncInputs() {
-      document.querySelectorAll("[data-cfg]").forEach(el => {
-        const k = el.getAttribute("data-cfg");
-        el.value = draftCfg[k] ?? "";
-        el.oninput = () => { draftCfg[k] = el.value; setSaveBar(true); };
-      });
-    }
-    function setSaveBar(show) { document.getElementById("save-bar").classList.toggle("visible", show); }
-    function resetUnsaved() { draftCfg = JSON.parse(JSON.stringify(originalCfg)); renderModules(); syncInputs(); setSaveBar(false); }
-    async function saveGuildConfig() {
-      if (!currentGuild) return;
-      try {
-        const res = await fetch("/api/config/" + currentGuild.id, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draftCfg) });
-        if (res.ok) { originalCfg = JSON.parse(JSON.stringify(draftCfg)); setSaveBar(false); showToast("Saved settings for " + currentGuild.name); }
-      } catch {}
     }
 
     initBranding();
