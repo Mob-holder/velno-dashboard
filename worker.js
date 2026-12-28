@@ -1,5 +1,5 @@
 // ============================================================================
-// VELNO DASHBOARD — CLOUDFLARE WORKER (FULL ENTERPRISE EDITION - WEBAUTHN)
+// VELNO DASHBOARD — CLOUDFLARE WORKER (FULL ENTERPRISE EDITION - WEBAUTHN + LEGAL)
 // ============================================================================
 // Required Cloudflare Worker Environment Variables (Settings -> Variables):
 //   DISCORD_CLIENT_SECRET = your_oauth2_client_secret  (encrypt as Secret)
@@ -12,10 +12,12 @@
 const CONFIG = {
   CLIENT_ID: "1561333166529060964",
   BOT_INVITE: "https://discord.com/oauth2/authorize?client_id=1561333166529060964&permissions=8&integration_type=0&scope=bot%20applications.commands",
-  SUPPORT_URL: "https://discord.gg/7urhgkS79",
+  SUPPORT_URL: "https://discord.gg/fRZ29FStN",
   HELP_SERVER_ID: "1586416193110020098",
   HELP_SERVER_INVITE: "https://discord.gg/FxS6t8cqB",
   HELP_CHANNEL_URL: "https://discord.com/channels/1586416193110020098/1586606733244104794",
+  CONTACT_EMAIL: "official.velno.devs@gmail.com",
+  FOUNDERS: ["daring_lynx_05522", "mr.severus.snape"],
   BOT_NAME: "Velno",
   BOT_TAGLINE: "The complete server management, moderation, ticketing & staff suite.",
   BOT_DESCRIPTION: "Velno brings enterprise-grade moderation, multi-panel ticketing, staff applications, LOA workflows, quota tracking, and automated security into one unified dashboard.",
@@ -304,6 +306,7 @@ const ICONS = {
   user: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
   compass: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`,
   external: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+  mail: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>`,
   emptyServers: `<svg viewBox="0 0 120 90" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="14" y="16" width="92" height="58" rx="14" fill="#11141d" stroke="rgba(255,255,255,0.12)" stroke-width="2"/><circle cx="42" cy="45" r="12" fill="rgba(88,101,242,0.18)" stroke="#5865F2" stroke-width="2"/><path d="M64 38h28M64 48h18M64 58h24" stroke="rgba(255,255,255,0.2)" stroke-width="3" stroke-linecap="round"/><circle cx="96" cy="22" r="8" fill="#0c0e14" stroke="#64748b" stroke-width="2"/><path d="M93 22h6M96 19v6" stroke="#94a3b8" stroke-width="1.8" stroke-linecap="round"/></svg>`,
 };
 
@@ -344,8 +347,10 @@ body {
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   background-color: var(--bg-base);
   color: var(--text-primary);
-  line-height: 1.55;
+  line-height: 1.6;
   min-height: 100vh;
+  display: flex;
+  flex-direction: column;
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
 }
@@ -491,7 +496,7 @@ a { color: inherit; text-decoration: none; }
 .user-dropdown a:hover, .user-dropdown button:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
 .user-dropdown .danger:hover { color: var(--danger); background: rgba(239,68,68,0.1); }
 
-.view { display: none; }
+.view { display: none; flex: 1; }
 .view.active { display: block; animation: viewFade 0.28s var(--ease); }
 @keyframes viewFade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes popIn { from { opacity: 0; transform: translateY(-4px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
@@ -538,6 +543,35 @@ a { color: inherit; text-decoration: none; }
 .svg-badge.sm svg { width: 16px; height: 16px; }
 .card h3 { font-size: 1.05rem; margin-bottom: 6px; }
 .card p { color: var(--text-secondary); font-size: 0.87rem; }
+
+/* Legal & About Documentation Pages */
+.doc-wrap { max-width: 900px; padding-bottom: 64px; }
+.doc-meta { font-size: 0.82rem; color: var(--text-muted); margin-top: 6px; }
+.doc-section {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius-md); padding: clamp(18px, 3vw, 28px); margin-bottom: 18px;
+}
+.doc-section h3 { font-size: 1.15rem; margin-bottom: 10px; color: #f8fafc; }
+.doc-section h4 { font-size: 0.96rem; margin: 16px 0 6px; color: #cbd5e1; }
+.doc-section p { color: var(--text-secondary); font-size: 0.91rem; margin-bottom: 12px; }
+.doc-section p:last-child { margin-bottom: 0; }
+.doc-section ul { margin: 8px 0 12px 20px; color: var(--text-secondary); font-size: 0.9rem; }
+.doc-section li { margin-bottom: 6px; }
+.doc-callout {
+  background: var(--brand-soft); border: 1px solid var(--brand-border);
+  border-radius: var(--radius-sm); padding: 14px 16px; margin-top: 10px;
+  font-size: 0.88rem; color: #e0e7ff;
+}
+.founder-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 14px; }
+.founder-card {
+  background: var(--bg-input); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md); padding: 16px; display: flex; align-items: center; gap: 12px;
+}
+.founder-avatar {
+  width: 44px; height: 44px; border-radius: 12px; flex-shrink: 0;
+  background: var(--brand-soft); border: 1px solid var(--brand-border);
+  color: #a5b4fc; display: grid; place-items: center; font-weight: 800; font-size: 1rem;
+}
 
 .cmd-card {
   background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md);
@@ -685,7 +719,41 @@ input:checked + .slider:before { transform: translateX(20px); background: #fff; 
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 
-footer { border-top: 1px solid var(--border); padding: 28px 0; text-align: center; color: var(--text-muted); font-size: 0.84rem; margin-top: 28px; }
+/* Global Two-Column Footer (VELNO & LEGAL) */
+.site-footer {
+  border-top: 1px solid var(--border);
+  background: rgba(12, 14, 20, 0.72);
+  padding: 40px 0 28px;
+  margin-top: auto;
+}
+.footer-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(140px, 240px));
+  gap: 36px;
+  justify-content: flex-start;
+  margin-bottom: 28px;
+}
+.footer-col h4 {
+  font-size: 0.82rem;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #f8fafc;
+  margin-bottom: 14px;
+}
+.footer-col ul { list-style: none; display: flex; flex-direction: column; gap: 9px; }
+.footer-link {
+  background: none; border: none; padding: 0;
+  color: var(--text-secondary); font-family: inherit; font-size: 0.9rem;
+  cursor: pointer; text-align: left; transition: color 0.16s var(--ease);
+}
+.footer-link:hover { color: #ffffff; }
+.footer-bottom {
+  border-top: 1px solid var(--border);
+  padding-top: 18px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  color: var(--text-muted); font-size: 0.82rem;
+}
 
 @media (max-width: 840px) {
   .dash-layout { grid-template-columns: 1fr; }
@@ -695,6 +763,7 @@ footer { border-top: 1px solid var(--border); padding: 28px 0; text-align: cente
   .sidebar-nav::-webkit-scrollbar { display: none; }
   .side-btn { width: auto; flex-shrink: 0; padding: 8px 12px; font-size: 0.82rem; }
   .search-box { max-width: 100%; }
+  .footer-grid { gap: 24px; }
 }
 `;
 
@@ -801,7 +870,7 @@ function renderHTML() {
     </section>
   </main>
 
-  <!-- 2. BOT COMMANDS VIEW (NO SETUP COMMANDS) -->
+  <!-- 2. BOT COMMANDS VIEW -->
   <section id="view-commands" class="view container">
     <div class="page-head">
       <div>
@@ -996,6 +1065,226 @@ function renderHTML() {
     </div>
   </section>
 
+  <!-- 8. ABOUT VELNO BOT VIEW -->
+  <section id="view-about" class="view container doc-wrap">
+    <div class="page-head">
+      <div>
+        <h2>About Velno Bot</h2>
+        <div class="doc-meta">Built for modern Discord communities, staff teams, and high-trust moderation.</div>
+      </div>
+    </div>
+
+    <div class="doc-section">
+      <h3>What is Velno?</h3>
+      <p>Velno is an all-in-one Discord server management, moderation, ticketing, staff application, and accountability bot designed to replace cluttered multi-bot setups with one fast, cohesive, and reliable platform. Whether you run a small private hangout, a competitive gaming community, or a large multi-tier staff network, Velno gives owners and administrators clean slash commands, structured embeds, and a responsive web dashboard powered by Cloudflare Workers.</p>
+      <p>Instead of juggling separate bots for punishments, transcripts, Leave of Absence (LOA) requests, and weekly activity quotas, Velno unifies every workflow under isolated per-server storage. Changes you make inside the dashboard stay dedicated to that server, protecting your configuration and giving your staff team predictable tools every single day.</p>
+    </div>
+
+    <div class="doc-section">
+      <h3>Founders &amp; Core Team</h3>
+      <p>Velno was founded, architected, and developed independently by:</p>
+      <div class="founder-grid">
+        <div class="founder-card">
+          <div class="founder-avatar">DL</div>
+          <div>
+            <div style="font-weight:700; font-size:0.98rem;">daring_lynx_05522</div>
+            <div style="font-size:0.8rem; color:var(--text-secondary);">Co-Founder &amp; Developer</div>
+          </div>
+        </div>
+        <div class="founder-card">
+          <div class="founder-avatar">MS</div>
+          <div>
+            <div style="font-weight:700; font-size:0.98rem;">mr.severus.snape</div>
+            <div style="font-size:0.8rem; color:var(--text-secondary);">Co-Founder &amp; Developer</div>
+          </div>
+        </div>
+      </div>
+      <div class="doc-callout">
+        Need to reach the Velno team directly? Email us anytime at <a href="mailto:${CONFIG.CONTACT_EMAIL}" style="text-decoration:underline; font-weight:600;">${CONFIG.CONTACT_EMAIL}</a> or join our official Support Server.
+      </div>
+    </div>
+
+    <div class="doc-section">
+      <h3>Why Communities Choose Velno</h3>
+      <ul>
+        <li><strong>Structured Moderation:</strong> Full <code>/mod</code> command suite covering timed mutes, formal warnings, bans with proof attachments, and organized case logs.</li>
+        <li><strong>Complete Staff Lifecycle:</strong> Handle recruitment through interactive application modals, track promotions/demotions/strikes, automate DM LOA requests, and measure weekly quotas in one place.</li>
+        <li><strong>Support Ticketing &amp; Transcripts:</strong> Multi-panel ticket menus, priority handling, claiming workflows, and clean exported HTML transcripts.</li>
+        <li><strong>Edge-Hosted Dashboard:</strong> Fast loading across mobile and desktop devices with Discord OAuth2 sign-in and native WebAuthn device passkey support.</li>
+      </ul>
+      <div style="margin-top:18px;">
+        <a href="${CONFIG.BOT_INVITE}" target="_blank" rel="noopener" class="btn btn-brand">${ICONS.plus} Add Velno to Your Server</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- 9. TERMS & CONDITIONS VIEW (ORIGINAL VELNO WORDING) -->
+  <section id="view-terms" class="view container doc-wrap">
+    <div class="page-head">
+      <div>
+        <h2>Terms &amp; Conditions</h2>
+        <div class="doc-meta">Last Updated: December 2026 &middot; Contact: ${CONFIG.CONTACT_EMAIL}</div>
+      </div>
+    </div>
+
+    <div class="doc-section">
+      <h3>1. Introduction &amp; Agreement</h3>
+      <p>Welcome to Velno. These Terms &amp; Conditions ("Terms") govern your access to and use of the Velno Discord bot, the Velno web dashboard, our documentation, APIs, and any related services (collectively, the "Service") operated by the Velno development team (<strong>daring_lynx_05522</strong> and <strong>mr.severus.snape</strong>).</p>
+      <p>By inviting Velno to a Discord server, logging into the dashboard through Discord OAuth2, browsing our website, or executing any Velno command, you acknowledge that you have read, understood, and agreed to be bound by these Terms as well as our Privacy Policy and Cookies Policy. If you do not agree with any part of these Terms, you must discontinue use of the Service and remove Velno from any servers you administer.</p>
+    </div>
+
+    <div class="doc-section">
+      <h3>2. Key Essentials at a Glance</h3>
+      <p>Before diving into the full legal sections, here is a clear summary of what every server owner, moderator, and member should understand when using Velno:</p>
+      <ul>
+        <li><strong>Use Responsibly:</strong> You must follow both Discord's Terms of Service and these Velno Terms whenever interacting with the bot or dashboard.</li>
+        <li><strong>No Abuse or Overload:</strong> Do not spam commands, flood our web endpoints, exploit bugs, or attempt to scrape data from Velno.</li>
+        <li><strong>Server Admins Control Their Data:</strong> Server administrators are responsible for the configurations, application questions, ticket logs, and moderation rules they set up inside their communities.</li>
+        <li><strong>Availability:</strong> While we strive for consistent uptime, Velno is provided "as is" and features may be updated, maintained, or modified over time.</li>
+      </ul>
+    </div>
+
+    <div class="doc-section">
+      <h3>3. Platform Rules &amp; Conduct Guidelines</h3>
+      <p>When using Velno, you agree not to engage in any activity that harms the Service, other Discord communities, or the Velno team. Specifically, you must not:</p>
+      <ul>
+        <li>Use Velno to harass, threaten, doxx, impersonate, scam, or promote hate, violence, or illegal activity against any individual or group.</li>
+        <li>Attempt to bypass permission checks, hierarchy restrictions, rate limits, or dashboard authentication safeguards.</li>
+        <li>Upload, transmit, or configure malicious links, phishing URLs, malware, or deceptive embeds through Velno tickets, applications, or announcements.</li>
+        <li>Resell, redistribute, or misrepresent Velno as your own product without explicit written permission from the founders.</li>
+      </ul>
+    </div>
+
+    <div class="doc-section">
+      <h3>4. Heavy Usage &amp; Service Limits</h3>
+      <p>To keep Velno fast and stable for all communities, fair-usage standards apply to every server and user. Excessive use of the Service—such as intentionally triggering automated command loops, spamming ticket creation or application submissions, running stress tests against our bot, or generating unnatural traffic spikes—is strictly prohibited.</p>
+      <p>If a server or user places an unreasonable load on Velno infrastructure, we reserve the right to temporarily rate-limit, restrict specific modules, suspend dashboard access, or remove Velno from the offending server without prior notice.</p>
+    </div>
+
+    <div class="doc-section">
+      <h3>5. API Fair-Use &amp; Automated Access</h3>
+      <p>Our dashboard endpoints and internal APIs exist solely to power legitimate interactions through the official Velno web interface. Excessive use of the API—including sending scripted bursts of HTTP requests, polling endpoints in tight loops, attempting to reverse-engineer internal routes, or building unauthorized third-party clients that hammer our Cloudflare Workers—is forbidden.</p>
+    </div>
+
+    <div class="doc-section">
+      <h3>6. Automated Data Harvesting &amp; Scraping</h3>
+      <p>You may not use bots, crawlers, scrapers, headless browsers, or any automated tools to extract, copy, index, or harvest content from the Velno website, public server listings, command directories, or dashboard interfaces without prior written consent from the Velno team.</p>
+    </div>
+
+    <div class="doc-section">
+      <h3>7. Content Ownership &amp; Standards</h3>
+      <p><strong>Material on Velno:</strong> All original branding, logos, banners, dashboard layouts, custom SVG icons, source code, documentation, and written copy provided by Velno remain the intellectual property of the Velno team. Rights regarding content on Velno are strictly reserved. You may not copy, clone, or redistribute Velno's visual identity or code as your own.</p>
+      <p><strong>User &amp; Server Content:</strong> You retain ownership of the custom messages, application questions, ticket responses, and moderation reasons you create. By submitting them through Velno, you grant us a limited operational license solely to store, process, display, and deliver that content back to your server as part of the Service.</p>
+      <p><strong>Content Restrictions:</strong> You must not store or distribute unlawful, sexually explicit, infringing, defamatory, or severely harmful material using Velno's ticketing, transcript, logging, or profile features.</p>
+    </div>
+
+    <div class="doc-section">
+      <h3>8. Member Safety &amp; Safeguards</h3>
+      <p>We prioritize the protection and safety of users across every server using Velno. We encourage responsible moderation practices, clear server rules, and secure dashboard access through Discord OAuth2 and WebAuthn device passkeys. If you believe someone is using Velno to endanger a user, conduct scams, or violate Discord's safety policies, please report it immediately to our team so we can investigate and take appropriate action.</p>
+    </div>
+
+    <div class="doc-section">
+      <h3>9. Email Communication Guidelines &amp; Contact</h3>
+      <p>For legal inquiries, abuse reports, appeals, privacy requests, or formal support escalations, you may contact the Velno development team at:</p>
+      <div class="doc-callout">
+        <strong>Official Email:</strong> <a href="mailto:${CONFIG.CONTACT_EMAIL}" style="text-decoration:underline; font-weight:600;">${CONFIG.CONTACT_EMAIL}</a>
+      </div>
+      <p style="margin-top:12px;">When emailing our team, please include a clear subject line, your Discord username and User ID, any relevant Server IDs or timestamps, and clear screenshots if reporting a bug or abuse incident. Please do not send spam, repeated duplicate emails, executable attachments, or abusive language. Legitimate inquiries are typically reviewed by the team as promptly as possible.</p>
+    </div>
+
+    <div class="doc-section">
+      <h3>10. Changes &amp; Enforcement</h3>
+      <p>We reserve the right to update these Terms as Velno grows and introduces new modules. Continued use of Velno after an update indicates your acceptance of the revised Terms. Violation of any section above may result in a warning, feature restriction, permanent blacklist from Velno, or reporting to Discord Trust &amp; Safety where appropriate.</p>
+    </div>
+  </section>
+
+  <!-- 10. PRIVACY POLICY VIEW -->
+  <section id="view-privacy" class="view container doc-wrap">
+    <div class="page-head">
+      <div>
+        <h2>Privacy Policy</h2>
+        <div class="doc-meta">Last Updated: December 2026 &middot; Contact: ${CONFIG.CONTACT_EMAIL}</div>
+      </div>
+    </div>
+
+    <div class="doc-section">
+      <h3>1. Overview &amp; Commitment</h3>
+      <p>Your privacy matters to the Velno team. This Privacy Policy explains what information we collect when you use the Velno Discord bot and web dashboard, how we use that information to deliver server management features, how it is protected, and how you can request removal of your data.</p>
+    </div>
+
+    <div class="doc-section">
+      <h3>2. Information We Collect</h3>
+      <p>We only collect the minimum data needed for Velno to operate reliably:</p>
+      <ul>
+        <li><strong>Discord Account Identity:</strong> When you log into the dashboard via Discord OAuth2, we receive your Discord User ID, username, display name, avatar hash, and the list of servers you have access to (used solely to display your manageable servers and verify help-server membership).</li>
+        <li><strong>Server Configuration Data:</strong> Channel IDs, role IDs, module toggle states, embed preferences, welcome messages, ticket settings, application rules, LOA configurations, and quota targets configured by server administrators.</li>
+        <li><strong>Operational Bot Records:</strong> Moderation case logs (warnings, mutes, bans, reasons, optional proof references), ticket transcripts, application submissions, staff strikes, and quota counters where those modules are enabled by a server.</li>
+        <li><strong>Optional Profile &amp; Security Metadata:</strong> Custom display names, bios, and browser-managed WebAuthn passkey identifiers you choose to set up on the dashboard. We never see or store your actual fingerprint, face scan, or screen lock PIN—those remain strictly inside your device and Google Password Manager.</li>
+      </ul>
+    </div>
+
+    <div class="doc-section">
+      <h3>3. How We Use Your Data</h3>
+      <p>We use collected information strictly to:</p>
+      <ul>
+        <li>Authenticate your dashboard session and display servers where you hold management permissions.</li>
+        <li>Execute bot commands (such as <code>/mod</code>, tickets, applications, LOA, and quotas) and save your per-server settings.</li>
+        <li>Verify membership in the official Help server when you click <strong>Get Help Now</strong>.</li>
+        <li>Detect abuse, prevent spam or API overload, and maintain the reliability of the Service.</li>
+      </ul>
+      <p><strong>We never sell, rent, or trade your personal data to third parties or advertisers.</strong></p>
+    </div>
+
+    <div class="doc-section">
+      <h3>4. Data Storage, Security &amp; Retention</h3>
+      <p>Dashboard sessions are protected using HMAC-SHA256 signed cookies with <code>HttpOnly</code>, <code>Secure</code>, and <code>SameSite=Lax</code> flags. Server configurations and optional profile preferences are isolated per server ID or user ID when persisted via Cloudflare KV. We retain operational data only as long as necessary to provide the features enabled by your server or until a deletion request is fulfilled.</p>
+    </div>
+
+    <div class="doc-section">
+      <h3>5. Your Rights &amp; Data Deletion</h3>
+      <p>You may log out at any time to clear your session cookie, or remove Velno from your Discord server. To request permanent deletion of stored server settings or user profile data, email us at <a href="mailto:${CONFIG.CONTACT_EMAIL}" style="text-decoration:underline; font-weight:600;">${CONFIG.CONTACT_EMAIL}</a> with your Discord User ID and/or Server ID and proof of ownership.</p>
+    </div>
+  </section>
+
+  <!-- 11. COOKIES POLICY VIEW -->
+  <section id="view-cookies" class="view container doc-wrap">
+    <div class="page-head">
+      <div>
+        <h2>Cookies Policy</h2>
+        <div class="doc-meta">Last Updated: December 2026 &middot; Contact: ${CONFIG.CONTACT_EMAIL}</div>
+      </div>
+    </div>
+
+    <div class="doc-section">
+      <h3>1. What Are Cookies &amp; Local Storage?</h3>
+      <p>Cookies are small text files stored in your browser by websites you visit. Modern web apps also use <code>localStorage</code> inside your browser to remember non-sensitive preferences directly on your device without sending extra data to remote servers.</p>
+    </div>
+
+    <div class="doc-section">
+      <h3>2. Essential Cookies We Use</h3>
+      <p>Velno keeps cookies minimal and strictly functional—we do not use third-party advertising trackers or cross-site marketing cookies.</p>
+      <ul>
+        <li><strong><code>velno_session</code> (Essential, HttpOnly, Secure, SameSite=Lax):</strong> Created after you sign in with Discord OAuth2. This cryptographically signed cookie keeps you logged into the dashboard for up to 7 days so you do not have to re-authorize on every page refresh. Clicking <strong>Logout</strong> immediately deletes it.</li>
+      </ul>
+    </div>
+
+    <div class="doc-section">
+      <h3>3. Browser Local Storage</h3>
+      <p>To make your experience smooth across visits, Velno saves a few lightweight settings locally in your browser:</p>
+      <ul>
+        <li><strong><code>velno_lang</code>:</strong> Remembers your chosen interface language (e.g., EN, HI, FR, AR) from the menu dropdown.</li>
+        <li><strong><code>velno_coach_done</code>:</strong> Remembers when you have completed or dismissed the 3-step profile security tour so it does not repeat unnecessarily.</li>
+        <li><strong><code>velno_profile_&lt;id&gt;</code>:</strong> Caches your custom profile preferences and WebAuthn credential reference locally on your device.</li>
+      </ul>
+    </div>
+
+    <div class="doc-section">
+      <h3>4. Managing or Clearing Cookies</h3>
+      <p>You can clear cookies and local storage anytime through your browser settings. Please note that blocking or deleting the essential <code>velno_session</code> cookie will log you out of the dashboard and prevent you from loading or saving server configurations until you sign in again.</p>
+      <p>If you have questions about how Velno uses cookies, reach out to <a href="mailto:${CONFIG.CONTACT_EMAIL}" style="text-decoration:underline; font-weight:600;">${CONFIG.CONTACT_EMAIL}</a>.</p>
+    </div>
+  </section>
+
   <!-- Floating Save Bar -->
   <div class="save-bar" id="save-bar">
     <span style="font-size:0.86rem; font-weight:600;">Unsaved changes detected</span>
@@ -1005,15 +1294,39 @@ function renderHTML() {
     </div>
   </div>
 
-  <footer>
-    <div class="container"><strong>${CONFIG.BOT_NAME}</strong> &copy; 2026 &middot; <a href="${CONFIG.SUPPORT_URL}" target="_blank">Support Server</a></div>
+  <!-- GLOBAL TWO-COLUMN FOOTER (ON EVERY PAGE) -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-col">
+          <h4>VELNO</h4>
+          <ul>
+            <li><button class="footer-link" onclick="navigate('about')">Velno Bot</button></li>
+            <li><a class="footer-link" href="${CONFIG.SUPPORT_URL}" target="_blank" rel="noopener">Support Server</a></li>
+            <li><button class="footer-link" onclick="navigate('help')">Help</button></li>
+            <li><button class="footer-link" onclick="navigate('commands')">Bot Commands</button></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>LEGAL</h4>
+          <ul>
+            <li><button class="footer-link" onclick="navigate('terms')">Terms &amp; Conditions</button></li>
+            <li><button class="footer-link" onclick="navigate('privacy')">Privacy Policy</button></li>
+            <li><button class="footer-link" onclick="navigate('cookies')">Cookies Policy</button></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span><strong>${CONFIG.BOT_NAME}</strong> &copy; 2026 &middot; Built by ${CONFIG.FOUNDERS.join(" &amp; ")}</span>
+        <a href="mailto:${CONFIG.CONTACT_EMAIL}" style="color:var(--text-secondary);">${CONFIG.CONTACT_EMAIL}</a>
+      </div>
+    </div>
   </footer>
 
   <script>
     const VELNO_CFG = ${safeCfg};
     const VELNO_ICONS = ${safeIcons};
 
-    // World Languages (Flag + Full Name in dropdown, Flag + Short Code when closed)
     const LANGUAGES = [
       { code: "EN", flag: "🇺🇸", name: "English" },
       { code: "HI", flag: "🇮🇳", name: "Hindi" },
@@ -1160,7 +1473,8 @@ function renderHTML() {
 
     function navigate(viewName) {
       document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
-      document.getElementById("view-" + viewName).classList.add("active");
+      const target = document.getElementById("view-" + viewName) || document.getElementById("view-landing");
+      target.classList.add("active");
       document.querySelectorAll(".drawer-item").forEach(i => i.classList.toggle("active", i.getAttribute("data-nav") === viewName));
       setSaveBar(false);
       if (viewName === "servers") {
