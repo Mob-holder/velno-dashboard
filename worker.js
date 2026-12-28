@@ -1,18 +1,21 @@
 // ============================================================================
-// VELNO DASHBOARD — CLOUDFLARE WORKER (ENTERPRISE EDITION - FIXED)
+// VELNO DASHBOARD — CLOUDFLARE WORKER (FULL ENTERPRISE EDITION)
 // ============================================================================
 // Required Cloudflare Worker Environment Variables (Settings -> Variables):
 //   DISCORD_CLIENT_SECRET = your_oauth2_client_secret  (encrypt as Secret)
-//   DISCORD_BOT_TOKEN     = your_bot_token             (encrypt as Secret - detects which servers Velno is in)
+//   DISCORD_BOT_TOKEN     = your_bot_token             (encrypt as Secret)
 //   SESSION_SECRET        = any_random_32_char_string  (encrypt as Secret)
 // Optional KV Binding:
-//   VELNO_KV              = KV Namespace for persisting per-server dashboard settings
+//   VELNO_KV              = KV Namespace for persisting configs & profiles
 // ============================================================================
 
 const CONFIG = {
   CLIENT_ID: "1561333166529060964",
   BOT_INVITE: "https://discord.com/oauth2/authorize?client_id=1561333166529060964&permissions=8&integration_type=0&scope=bot%20applications.commands",
   SUPPORT_URL: "https://discord.gg/7urhgkS79",
+  HELP_SERVER_ID: "1586416193110020098",
+  HELP_SERVER_INVITE: "https://discord.gg/FxS6t8cqB",
+  HELP_CHANNEL_URL: "https://discord.com/channels/1586416193110020098/1586606733244104794",
   BOT_NAME: "Velno",
   BOT_TAGLINE: "The complete server management, moderation, ticketing & staff suite.",
   BOT_DESCRIPTION: "Velno brings enterprise-grade moderation, multi-panel ticketing, staff applications, LOA workflows, quota tracking, and automated security into one unified dashboard.",
@@ -22,15 +25,27 @@ const CONFIG = {
 
 const DISCORD_API = "https://discord.com/api/v10";
 
-// ─── Cookie & Session Helpers ───────────────────────────────────────────────
+// ─── Cookie & Session Helpers (URL-safe, No Double-Encoding Loop) ───────────
 function parseCookies(header) {
   const out = {};
   if (!header) return out;
   for (const part of header.split(";")) {
     const idx = part.indexOf("=");
-    if (idx > -1) out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    if (idx > -1) out[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
   }
   return out;
+}
+
+function toBase64Url(str) {
+  return btoa(unescape(encodeURIComponent(str)))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+function fromBase64Url(b64u) {
+  const b64 = b64u.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (b64u.length % 4)) % 4);
+  return decodeURIComponent(escape(atob(b64)));
 }
 
 async function signData(data, secret) {
@@ -40,11 +55,14 @@ async function signData(data, secret) {
     { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
   );
   const sig = await crypto.subtle.sign("HMAC", key, enc.encode(data));
-  return btoa(String.fromCharCode(...new Uint8Array(sig))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(String.fromCharCode(...new Uint8Array(sig)))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
 }
 
 async function createSessionCookie(payload, secret) {
-  const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
+  const b64 = toBase64Url(JSON.stringify(payload));
   const sig = await signData(b64, secret);
   return `velno_session=${b64}.${sig}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800`;
 }
@@ -53,11 +71,13 @@ async function readSession(request, secret) {
   const cookies = parseCookies(request.headers.get("Cookie"));
   const raw = cookies.velno_session;
   if (!raw || !raw.includes(".")) return null;
-  const [b64, sig] = raw.split(".");
+  const dot = raw.lastIndexOf(".");
+  const b64 = raw.slice(0, dot);
+  const sig = raw.slice(dot + 1);
   const expected = await signData(b64, secret);
   if (sig !== expected) return null;
   try {
-    return JSON.parse(decodeURIComponent(escape(atob(b64))));
+    return JSON.parse(fromBase64Url(b64));
   } catch {
     return null;
   }
@@ -66,7 +86,7 @@ async function readSession(request, secret) {
 function jsonResponse(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8", ...headers },
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...headers },
   });
 }
 
@@ -78,6 +98,7 @@ export default {
     const redirectUri = `${origin}/callback`;
     const secret = env.SESSION_SECRET || env.DISCORD_CLIENT_SECRET || "velno-fallback-key";
 
+    // 1. OAuth2 Login
     if (url.pathname === "/login") {
       const authUrl = new URL("https://discord.com/oauth2/authorize");
       authUrl.searchParams.set("client_id", CONFIG.CLIENT_ID);
@@ -87,6 +108,7 @@ export default {
       return Response.redirect(authUrl.toString(), 302);
     }
 
+    // 2. OAuth2 Callback
     if (url.pathname === "/callback") {
       const code = url.searchParams.get("code");
       if (!code) return Response.redirect(`${origin}/?error=no_code`, 302);
@@ -130,6 +152,7 @@ export default {
       });
     }
 
+    // 3. Logout
     if (url.pathname === "/logout") {
       return new Response(null, {
         status: 302,
@@ -140,11 +163,30 @@ export default {
       });
     }
 
+    // 4. Current User
     if (url.pathname === "/api/me") {
       const session = await readSession(request, secret);
       return jsonResponse({ authenticated: !!session, user: session ? session.user : null });
     }
 
+    // 5. Help Server Membership Check
+    if (url.pathname === "/api/check-help-server") {
+      const session = await readSession(request, secret);
+      if (!session) return jsonResponse({ authenticated: false, in_server: false }, 200);
+      try {
+        const res = await fetch(`${DISCORD_API}/users/@me/guilds`, {
+          headers: { Authorization: `Bearer ${session.token}` },
+        });
+        if (!res.ok) return jsonResponse({ authenticated: true, in_server: false, check_failed: true }, 200);
+        const guilds = await res.json();
+        const inServer = Array.isArray(guilds) && guilds.some((g) => g.id === CONFIG.HELP_SERVER_ID);
+        return jsonResponse({ authenticated: true, in_server: inServer });
+      } catch {
+        return jsonResponse({ authenticated: true, in_server: false, check_failed: true }, 200);
+      }
+    }
+
+    // 6. Manageable Guilds + Online/Total Counts + Bot Presence
     if (url.pathname === "/api/guilds") {
       const session = await readSession(request, secret);
       if (!session) return jsonResponse({ error: "Unauthorized" }, 401);
@@ -185,6 +227,7 @@ export default {
       return jsonResponse({ guilds: manageable, has_bot_token: !!env.DISCORD_BOT_TOKEN });
     }
 
+    // 7. Save / Load Per-Server Dashboard Config
     if (url.pathname.startsWith("/api/config/")) {
       const session = await readSession(request, secret);
       if (!session) return jsonResponse({ error: "Unauthorized" }, 401);
@@ -204,6 +247,24 @@ export default {
       }
     }
 
+    // 8. Save / Load User Profile (with KV if bound)
+    if (url.pathname === "/api/profile") {
+      const session = await readSession(request, secret);
+      if (!session) return jsonResponse({ error: "Unauthorized" }, 401);
+      const key = `profile:${session.user.id}`;
+      if (request.method === "GET") {
+        const stored = env.VELNO_KV ? await env.VELNO_KV.get(key, "json") : null;
+        return jsonResponse({ profile: stored || null, persisted: !!env.VELNO_KV });
+      }
+      if (request.method === "POST") {
+        const body = await request.json();
+        if (env.VELNO_KV) {
+          await env.VELNO_KV.put(key, JSON.stringify(body));
+        }
+        return jsonResponse({ ok: true, persisted: !!env.VELNO_KV });
+      }
+    }
+
     return new Response(renderHTML(), {
       headers: { "Content-Type": "text/html; charset=utf-8" },
     });
@@ -211,9 +272,12 @@ export default {
 };
 
 // ============================================================================
-// CUSTOM VECTOR SVG ICON LIBRARY (Zero Unicode Emojis)
+// CUSTOM VECTOR SVG ICON LIBRARY (Zero Unicode Emojis in UI)
 // ============================================================================
 const ICONS = {
+  menu: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>`,
+  close: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+  chevronDown: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
   users: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
   shield: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
   automod: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
@@ -232,10 +296,18 @@ const ICONS = {
   back: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>`,
   plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
   check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+  help: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+  globe: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`,
+  terminal: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
+  lock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+  user: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
+  compass: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`,
+  external: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+  emptyServers: `<svg viewBox="0 0 120 90" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="14" y="16" width="92" height="58" rx="14" fill="#11141d" stroke="rgba(255,255,255,0.12)" stroke-width="2"/><circle cx="42" cy="45" r="12" fill="rgba(88,101,242,0.18)" stroke="#5865F2" stroke-width="2"/><path d="M64 38h28M64 48h18M64 58h24" stroke="rgba(255,255,255,0.2)" stroke-width="3" stroke-linecap="round"/><circle cx="96" cy="22" r="8" fill="#0c0e14" stroke="#64748b" stroke-width="2"/><path d="M93 22h6M96 19v6" stroke="#94a3b8" stroke-width="1.8" stroke-linecap="round"/></svg>`,
 };
 
 // ============================================================================
-// STYLESHEET (Professional SaaS Dashboard Theme — Dyno / Appy / Tickety Style)
+// STYLESHEET
 // ============================================================================
 const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap');
@@ -247,21 +319,21 @@ const CSS = `
   --bg-card-hover: #161a26;
   --bg-input: #090b10;
   --border: rgba(255, 255, 255, 0.075);
-  --border-strong: rgba(255, 255, 255, 0.15);
+  --border-strong: rgba(255, 255, 255, 0.16);
   --text-primary: #f8fafc;
   --text-secondary: #94a3b8;
   --text-muted: #64748b;
   --brand: #5865F2;
   --brand-hover: #4752C4;
   --brand-soft: rgba(88, 101, 242, 0.14);
-  --brand-border: rgba(88, 101, 242, 0.32);
+  --brand-border: rgba(88, 101, 242, 0.34);
   --online: #22c55e;
   --warning: #f59e0b;
   --danger: #ef4444;
   --radius-sm: 9px;
   --radius-md: 14px;
   --radius-lg: 20px;
-  --shadow-lg: 0 20px 50px -15px rgba(0, 0, 0, 0.75);
+  --shadow-lg: 0 22px 55px -15px rgba(0, 0, 0, 0.8);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -290,27 +362,98 @@ a { color: inherit; text-decoration: none; }
   background-size: 100% 100%, 100% 100%, 42px 42px, 42px 42px;
 }
 
+/* Navbar */
 .navbar {
-  position: sticky; top: 0; z-index: 60; height: 66px;
-  background: rgba(6, 7, 10, 0.82);
+  position: sticky; top: 0; z-index: 70; height: 66px;
+  background: rgba(6, 7, 10, 0.85);
   backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
   border-bottom: 1px solid var(--border);
   display: flex; align-items: center; justify-content: space-between;
-  padding: 0 clamp(14px, 4vw, 44px); gap: 12px;
+  padding: 0 clamp(12px, 3vw, 32px); gap: 12px;
 }
-.nav-brand { display: flex; align-items: center; gap: 11px; font-weight: 800; font-size: 1.12rem; cursor: pointer; flex-shrink: 0; }
+.nav-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.hamburger-btn {
+  width: 40px; height: 40px; border-radius: 10px;
+  background: rgba(255,255,255,0.04); border: 1px solid var(--border);
+  color: var(--text-primary); display: grid; place-items: center; cursor: pointer;
+  transition: 0.18s var(--ease); flex-shrink: 0;
+}
+.hamburger-btn:hover { background: rgba(255,255,255,0.09); border-color: var(--border-strong); }
+.hamburger-btn svg { width: 20px; height: 20px; }
+
+.nav-brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.12rem; cursor: pointer; flex-shrink: 0; }
 .nav-avatar {
-  width: 36px; height: 36px; border-radius: 10px;
+  width: 34px; height: 34px; border-radius: 10px;
   background: linear-gradient(135deg, #5865F2, #818cf8);
   color: #fff; display: grid; place-items: center; font-weight: 800;
   overflow: hidden; border: 1px solid var(--border-strong);
 }
 .nav-avatar img { width: 100%; height: 100%; object-fit: cover; }
-.nav-links { display: flex; align-items: center; gap: 26px; color: var(--text-secondary); font-size: 0.9rem; font-weight: 500; }
-.nav-links a, .nav-links button { background: none; border: none; color: inherit; font: inherit; cursor: pointer; transition: color 0.18s; }
-.nav-links a:hover, .nav-links button:hover { color: var(--text-primary); }
 .nav-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
+/* Slide-Out Hamburger Drawer */
+.drawer-backdrop {
+  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(4px);
+  z-index: 150; opacity: 0; pointer-events: none; transition: opacity 0.25s var(--ease);
+}
+.drawer-backdrop.open { opacity: 1; pointer-events: auto; }
+.drawer {
+  position: fixed; top: 0; left: 0; bottom: 0; width: 290px; max-width: 86vw;
+  background: var(--bg-surface); border-right: 1px solid var(--border-strong);
+  z-index: 160; transform: translateX(-100%);
+  transition: transform 0.28s var(--ease);
+  display: flex; flex-direction: column; box-shadow: var(--shadow-lg);
+}
+.drawer.open { transform: translateX(0); }
+.drawer-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 16px 18px; border-bottom: 1px solid var(--border);
+}
+.drawer-menu { padding: 12px; display: flex; flex-direction: column; gap: 4px; flex: 1; overflow-y: auto; }
+.drawer-item {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  padding: 11px 13px; border-radius: var(--radius-sm);
+  background: transparent; border: 1px solid transparent;
+  color: var(--text-secondary); font-size: 0.92rem; font-weight: 500;
+  cursor: pointer; text-align: left; transition: 0.16s var(--ease);
+}
+.drawer-item svg { width: 18px; height: 18px; flex-shrink: 0; opacity: 0.85; }
+.drawer-item:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
+.drawer-item.active { background: var(--brand-soft); border-color: var(--brand-border); color: #fff; font-weight: 600; }
+.drawer-sep { height: 1px; background: var(--border); margin: 8px 4px; }
+
+/* Language Picker at Bottom of Drawer */
+.drawer-footer {
+  padding: 14px 14px 16px; border-top: 1px solid var(--border);
+  position: relative; background: var(--bg-card);
+}
+.lang-trigger {
+  width: 100%; display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 13px; border-radius: var(--radius-sm);
+  background: var(--bg-input); border: 1px solid var(--border-strong);
+  color: var(--text-primary); font-size: 0.9rem; font-weight: 600; cursor: pointer;
+}
+.lang-trigger-left { display: inline-flex; align-items: center; gap: 8px; }
+.lang-trigger svg { width: 16px; height: 16px; color: var(--text-secondary); transition: transform 0.2s; }
+.lang-trigger.open svg { transform: rotate(180deg); }
+.lang-dropdown {
+  position: absolute; bottom: calc(100% - 4px); left: 14px; right: 14px;
+  max-height: 290px; overflow-y: auto;
+  background: var(--bg-surface); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md); padding: 6px; box-shadow: var(--shadow-lg);
+  display: none; flex-direction: column; gap: 2px; z-index: 180;
+}
+.lang-dropdown.open { display: flex; animation: popUp 0.16s var(--ease); }
+.lang-option {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 9px 11px; border-radius: 8px; border: none; background: transparent;
+  color: var(--text-secondary); font-size: 0.87rem; font-weight: 500;
+  cursor: pointer; text-align: left; transition: 0.14s;
+}
+.lang-option:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
+.lang-option.active { background: var(--brand-soft); color: #fff; font-weight: 600; }
+
+/* Buttons */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   padding: 11px 20px; border-radius: var(--radius-sm);
@@ -321,15 +464,16 @@ a { color: inherit; text-decoration: none; }
 .btn svg { width: 16px; height: 16px; flex-shrink: 0; }
 .btn:active { transform: scale(0.97); }
 .btn-primary { background: #ffffff; color: #09090b; }
-.btn-primary:hover { background: #e2e8f0; transform: translateY(-1px); box-shadow: 0 8px 24px rgba(255,255,255,0.12); }
+.btn-primary:hover { background: #e2e8f0; transform: translateY(-1px); }
 .btn-brand { background: var(--brand); color: #ffffff; }
-.btn-brand:hover { background: var(--brand-hover); transform: translateY(-1px); box-shadow: 0 8px 24px rgba(88,101,242,0.35); }
+.btn-brand:hover { background: var(--brand-hover); transform: translateY(-1px); box-shadow: 0 8px 22px rgba(88,101,242,0.35); }
 .btn-ghost { background: rgba(255,255,255,0.04); color: var(--text-primary); border-color: var(--border); }
 .btn-ghost:hover { background: rgba(255,255,255,0.08); border-color: var(--border-strong); }
 .btn-sm { padding: 8px 13px; font-size: 0.82rem; border-radius: 8px; }
 
+/* Top-Right User Pill */
 .user-pill {
-  position: relative; display: flex; align-items: center; gap: 9px;
+  position: relative; display: flex; align-items: center; gap: 8px;
   padding: 4px 12px 4px 5px; border-radius: 999px;
   background: var(--bg-card); border: 1px solid var(--border);
   cursor: pointer; transition: 0.2s var(--ease);
@@ -337,10 +481,10 @@ a { color: inherit; text-decoration: none; }
 .user-pill:hover { border-color: var(--border-strong); background: var(--bg-card-hover); }
 .user-pill img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
 .user-dropdown {
-  position: absolute; top: calc(100% + 10px); right: 0; width: 205px;
+  position: absolute; top: calc(100% + 10px); right: 0; width: 210px;
   background: var(--bg-surface); border: 1px solid var(--border-strong);
   border-radius: var(--radius-md); padding: 6px; box-shadow: var(--shadow-lg);
-  display: none; flex-direction: column; gap: 2px; z-index: 90;
+  display: none; flex-direction: column; gap: 2px; z-index: 95;
 }
 .user-dropdown.open { display: flex; animation: popIn 0.16s var(--ease); }
 .user-dropdown a, .user-dropdown button {
@@ -351,271 +495,226 @@ a { color: inherit; text-decoration: none; }
 .user-dropdown a:hover, .user-dropdown button:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
 .user-dropdown .danger:hover { color: var(--danger); background: rgba(239,68,68,0.1); }
 
+/* Views */
 .view { display: none; }
-.view.active { display: block; animation: viewFade 0.32s var(--ease); }
+.view.active { display: block; animation: viewFade 0.28s var(--ease); }
 @keyframes viewFade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes popIn { from { opacity: 0; transform: translateY(-4px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes popUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 
 .container { width: 100%; max-width: 1180px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 32px); }
-.hero { padding: clamp(32px, 6vw, 64px) 0 44px; text-align: center; }
+.hero { padding: clamp(32px, 6vw, 60px) 0 40px; text-align: center; }
 .hero-banner {
-  width: 100%; max-width: 860px; height: clamp(135px, 26vw, 215px); margin: 0 auto 26px;
+  width: 100%; max-width: 860px; height: clamp(135px, 26vw, 215px); margin: 0 auto 24px;
   border-radius: var(--radius-lg); border: 1px solid var(--border-strong);
   background: linear-gradient(135deg, #11141d 0%, #090b10 60%, #1e1b4b 100%);
-  overflow: hidden; position: relative; box-shadow: var(--shadow-lg);
+  overflow: hidden; box-shadow: var(--shadow-lg);
 }
 .hero-banner img { width: 100%; height: 100%; object-fit: cover; }
 .hero-pill {
   display: inline-flex; align-items: center; gap: 8px;
   padding: 6px 14px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
   background: var(--brand-soft); border: 1px solid var(--brand-border);
-  color: #c7d2fe; margin-bottom: 18px;
+  color: #c7d2fe; margin-bottom: 16px;
 }
 .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--online); box-shadow: 0 0 10px var(--online); display: inline-block; flex-shrink: 0; }
-.hero h1 { font-size: clamp(2.1rem, 5.5vw, 3.75rem); font-weight: 800; line-height: 1.08; margin-bottom: 16px; }
-.hero p { max-width: 630px; margin: 0 auto 28px; color: var(--text-secondary); font-size: clamp(0.95rem, 2.3vw, 1.08rem); }
+.hero h1 { font-size: clamp(2rem, 5.5vw, 3.65rem); font-weight: 800; line-height: 1.08; margin-bottom: 14px; }
+.hero p { max-width: 620px; margin: 0 auto 26px; color: var(--text-secondary); font-size: clamp(0.95rem, 2.3vw, 1.06rem); }
 .hero-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 
-.stats-strip {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px;
-  margin: 40px auto 12px; max-width: 920px;
-}
-.stat-box {
-  background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: var(--radius-md); padding: 18px 16px; text-align: center;
-}
-.stat-box strong { display: block; font-size: 1.45rem; font-weight: 800; color: #fff; font-family: 'Plus Jakarta Sans', sans-serif; }
-.stat-box span { font-size: 0.8rem; color: var(--text-secondary); }
+.section { padding: clamp(32px, 5vw, 56px) 0; }
+.page-head { margin: 28px 0 22px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+.page-head h2 { font-size: clamp(1.45rem, 3.5vw, 1.95rem); margin-bottom: 4px; }
+.page-head p { color: var(--text-secondary); font-size: 0.92rem; }
 
-.section { padding: clamp(38px, 6vw, 68px) 0; }
-.section-head { text-align: center; margin-bottom: 36px; }
-.section-head h2 { font-size: clamp(1.6rem, 4vw, 2.15rem); margin-bottom: 8px; }
-.section-head p { color: var(--text-secondary); font-size: 0.95rem; max-width: 580px; margin: 0 auto; }
-
-.features-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px; }
-.feature-card {
+.features-grid, .help-grid, .cmd-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(265px, 1fr)); gap: 15px; }
+.card {
   background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: var(--radius-md); padding: 22px; transition: all 0.25s var(--ease);
+  border-radius: var(--radius-md); padding: 20px; transition: all 0.22s var(--ease);
 }
-.feature-card:hover { border-color: var(--brand-border); transform: translateY(-4px); background: var(--bg-card-hover); }
+.card:hover { border-color: var(--border-strong); transform: translateY(-2px); background: var(--bg-card-hover); }
 .svg-badge {
-  width: 44px; height: 44px; border-radius: 11px;
+  width: 42px; height: 42px; border-radius: 11px;
   background: var(--brand-soft); border: 1px solid var(--brand-border);
-  color: #a5b4fc; display: grid; place-items: center; margin-bottom: 16px;
+  color: #a5b4fc; display: grid; place-items: center; margin-bottom: 14px;
 }
-.svg-badge svg { width: 21px; height: 21px; }
-.svg-badge.sm { width: 36px; height: 36px; border-radius: 9px; margin-bottom: 0; flex-shrink: 0; }
-.svg-badge.sm svg { width: 17px; height: 17px; }
-.feature-card h3 { font-size: 1.08rem; margin-bottom: 6px; }
-.feature-card p { color: var(--text-secondary); font-size: 0.88rem; }
+.svg-badge svg { width: 20px; height: 20px; }
+.svg-badge.sm { width: 34px; height: 34px; border-radius: 9px; margin-bottom: 0; flex-shrink: 0; }
+.svg-badge.sm svg { width: 16px; height: 16px; }
+.card h3 { font-size: 1.05rem; margin-bottom: 6px; }
+.card p { color: var(--text-secondary); font-size: 0.87rem; }
 
-.cmd-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
-.cmd-item {
-  background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm);
-  padding: 14px 16px; display: flex; flex-direction: column; gap: 4px;
+/* Command Cards */
+.cmd-card {
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md);
+  padding: 16px 18px; display: flex; flex-direction: column; gap: 8px;
 }
-.cmd-item code { color: #a5b4fc; font-weight: 600; font-size: 0.86rem; }
-.cmd-item span { color: var(--text-secondary); font-size: 0.82rem; }
+.cmd-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.cmd-name { color: #a5b4fc; font-family: 'JetBrains Mono', monospace; font-weight: 600; font-size: 0.9rem; background: var(--brand-soft); padding: 4px 9px; border-radius: 6px; border: 1px solid var(--brand-border); }
+.cmd-cat { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+.cmd-desc { color: var(--text-secondary); font-size: 0.85rem; }
+.cmd-usage { font-size: 0.78rem; color: var(--text-muted); font-family: 'JetBrains Mono', monospace; }
 
-.servers-topbar {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 14px; margin: 28px 0 20px;
-}
+/* Filter Tabs & Search */
 .filter-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
 .filter-tab {
   padding: 7px 13px; border-radius: 8px; font-size: 0.82rem; font-weight: 600;
   background: var(--bg-card); border: 1px solid var(--border); color: var(--text-secondary);
-  cursor: pointer; transition: 0.18s;
+  cursor: pointer; transition: 0.16s;
 }
 .filter-tab.active { background: var(--brand-soft); border-color: var(--brand-border); color: #fff; }
+.search-box { position: relative; width: 100%; max-width: 280px; }
+.search-box svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--text-muted); pointer-events: none; }
+.search-box input {
+  width: 100%; padding: 9px 12px 9px 36px; border-radius: var(--radius-sm);
+  background: var(--bg-card); border: 1px solid var(--border); color: var(--text-primary); font-size: 0.86rem;
+}
+.search-box input:focus { outline: none; border-color: var(--brand); }
 
-.server-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; padding-bottom: 72px; }
+/* Server Grid */
+.server-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; padding-bottom: 24px; }
 .server-card {
   background: var(--bg-card); border: 1px solid var(--border);
   border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column;
-  transition: transform 0.22s var(--ease), border-color 0.22s var(--ease), box-shadow 0.22s var(--ease);
+  transition: transform 0.22s var(--ease), border-color 0.22s var(--ease);
 }
-.server-card:hover { border-color: var(--border-strong); transform: translateY(-3px); box-shadow: var(--shadow-lg); }
-.server-banner-strip {
-  height: 54px; position: relative; overflow: hidden;
-  background: linear-gradient(120deg, #171b29 0%, #1e1b4b 100%);
-  border-bottom: 1px solid var(--border);
-}
+.server-card:hover { border-color: var(--border-strong); transform: translateY(-3px); }
+.server-banner-strip { height: 52px; position: relative; overflow: hidden; background: linear-gradient(120deg, #171b29 0%, #1e1b4b 100%); border-bottom: 1px solid var(--border); }
 .server-banner-strip img { width: 100%; height: 100%; object-fit: cover; filter: blur(14px) brightness(0.45); transform: scale(1.2); }
-.server-body { padding: 0 18px 18px; display: flex; flex-direction: column; gap: 14px; flex: 1; }
-.server-head-row { display: flex; align-items: flex-end; justify-content: space-between; margin-top: -26px; position: relative; z-index: 2; }
+.server-body { padding: 0 18px 18px; display: flex; flex-direction: column; gap: 12px; flex: 1; }
+.server-head-row { display: flex; align-items: flex-end; justify-content: space-between; margin-top: -24px; position: relative; z-index: 2; }
 .server-pfp {
-  width: 56px; height: 56px; border-radius: 15px; flex-shrink: 0;
-  background: #1e2230; display: grid; place-items: center; font-weight: 800; font-size: 1.15rem;
-  overflow: hidden; border: 3px solid var(--bg-card); box-shadow: 0 6px 16px rgba(0,0,0,0.5);
+  width: 54px; height: 54px; border-radius: 14px; flex-shrink: 0;
+  background: #1e2230; display: grid; place-items: center; font-weight: 800; font-size: 1.1rem;
+  overflow: hidden; border: 3px solid var(--bg-card);
 }
 .server-pfp img { width: 100%; height: 100%; object-fit: cover; }
-.server-badge {
-  font-size: 0.72rem; font-weight: 700; padding: 4px 10px; border-radius: 999px;
-  background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.32); color: #86efac;
-}
-.server-badge.setup {
-  background: rgba(255, 255, 255, 0.06); border-color: var(--border); color: var(--text-secondary);
-}
-.server-title { font-size: 1.04rem; font-weight: 700; word-break: break-word; }
-
+.server-badge { font-size: 0.72rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: rgba(34,197,94,0.14); border: 1px solid rgba(34,197,94,0.32); color: #86efac; }
+.server-badge.setup { background: rgba(255,255,255,0.06); border-color: var(--border); color: var(--text-secondary); }
 .server-metrics {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
-  font-size: 0.82rem; color: var(--text-secondary);
-  padding: 9px 12px; border-radius: var(--radius-sm);
-  background: var(--bg-input); border: 1px solid var(--border);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: 0.82rem; color: var(--text-secondary);
+  padding: 8px 11px; border-radius: var(--radius-sm); background: var(--bg-input); border: 1px solid var(--border);
 }
 .metric-item { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; }
 .metric-item svg { width: 15px; height: 15px; color: var(--text-muted); flex-shrink: 0; }
-.server-actions { margin-top: auto; display: flex; gap: 8px; }
-.server-actions .btn { flex: 1; }
 
-.dash-layout { display: grid; grid-template-columns: 270px 1fr; min-height: calc(100vh - 66px); }
-.sidebar {
-  background: var(--bg-surface); border-right: 1px solid var(--border);
-  padding: 18px 12px; display: flex; flex-direction: column; gap: 6px;
+/* Discord-Style Empty State */
+.empty-state {
+  grid-column: 1 / -1; text-align: center; padding: 52px 24px;
+  background: var(--bg-card); border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg); display: flex; flex-direction: column; align-items: center; gap: 12px;
 }
-.sidebar-guild {
-  display: flex; align-items: center; gap: 11px; padding: 10px 12px;
-  border-radius: var(--radius-md); background: var(--bg-card); border: 1px solid var(--border);
-  margin-bottom: 6px;
-}
-.sidebar-guild .server-pfp { width: 40px; height: 40px; border-radius: 10px; border-width: 1px; font-size: 0.92rem; }
+.empty-state svg { width: 118px; height: auto; opacity: 0.9; }
+.empty-state h3 { font-size: 1.15rem; }
+.empty-state p { color: var(--text-secondary); font-size: 0.88rem; max-width: 400px; }
+
+/* Dashboard Layout */
+.dash-layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 66px); }
+.sidebar { background: var(--bg-surface); border-right: 1px solid var(--border); padding: 18px 12px; display: flex; flex-direction: column; gap: 6px; }
+.sidebar-guild { display: flex; align-items: center; gap: 11px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-card); border: 1px solid var(--border); margin-bottom: 6px; }
+.sidebar-guild .server-pfp { width: 38px; height: 38px; border-radius: 10px; border-width: 1px; font-size: 0.9rem; }
 .sidebar-nav { display: flex; flex-direction: column; gap: 3px; }
 .sidebar-label { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.09em; color: var(--text-muted); padding: 10px 12px 4px; font-weight: 700; }
 .side-btn {
   display: flex; align-items: center; gap: 10px; width: 100%;
   padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid transparent;
   background: transparent; color: var(--text-secondary);
-  font-size: 0.87rem; font-weight: 500; cursor: pointer; text-align: left;
-  transition: 0.16s var(--ease); white-space: nowrap;
+  font-size: 0.87rem; font-weight: 500; cursor: pointer; text-align: left; white-space: nowrap;
 }
-.side-btn svg { width: 17px; height: 17px; flex-shrink: 0; opacity: 0.8; }
+.side-btn svg { width: 17px; height: 17px; flex-shrink: 0; }
 .side-btn:hover { background: rgba(255,255,255,0.05); color: var(--text-primary); }
-.side-btn.active { background: var(--brand-soft); border-color: var(--brand-border); color: #ffffff; font-weight: 600; }
-.side-btn.active svg { color: #a5b4fc; opacity: 1; }
+.side-btn.active { background: var(--brand-soft); border-color: var(--brand-border); color: #fff; font-weight: 600; }
+.dash-main { padding: clamp(20px, 3vw, 34px) clamp(16px, 4vw, 44px) 120px; max-width: 1100px; width: 100%; }
 
-.dash-main { padding: clamp(20px, 3vw, 34px) clamp(16px, 4vw, 44px) 130px; max-width: 1120px; width: 100%; }
-.dash-header-bar {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 14px; margin-bottom: 22px;
-}
-.dash-header-bar h2 { font-size: clamp(1.35rem, 3vw, 1.72rem); margin-bottom: 3px; }
-.dash-header-bar p { color: var(--text-secondary); font-size: 0.89rem; }
-
-.search-box { position: relative; width: 100%; max-width: 280px; }
-.search-box svg {
-  position: absolute; left: 12px; top: 50%; transform: translateY(-50%);
-  width: 16px; height: 16px; color: var(--text-muted); pointer-events: none;
-}
-.search-box input {
-  width: 100%; padding: 9px 12px 9px 36px; border-radius: var(--radius-sm);
-  background: var(--bg-card); border: 1px solid var(--border); color: var(--text-primary);
-  font-size: 0.86rem;
-}
-.search-box input:focus { outline: none; border-color: var(--brand); }
-
-.modules-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(275px, 1fr)); gap: 14px; }
-.module-card {
-  background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: var(--radius-md); padding: 18px; display: flex; flex-direction: column; gap: 12px;
-  transition: all 0.2s var(--ease);
-}
-.module-card:hover { border-color: var(--border-strong); background: var(--bg-card-hover); transform: translateY(-2px); }
+/* Modules & Switches */
+.modules-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(265px, 1fr)); gap: 14px; }
+.module-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 18px; display: flex; flex-direction: column; gap: 12px; }
 .module-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .module-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.module-title h4 { font-size: 0.97rem; }
 .module-card p { font-size: 0.83rem; color: var(--text-secondary); }
-.module-footer {
-  display: flex; align-items: center; justify-content: space-between;
-  margin-top: auto; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.05);
-}
-.status-pill { font-size: 0.74rem; font-weight: 600; color: var(--text-muted); display: inline-flex; align-items: center; gap: 6px; }
-.status-pill.on { color: #86efac; }
-.config-link { font-size: 0.78rem; font-weight: 600; color: #a5b4fc; background: none; border: none; cursor: pointer; }
-.config-link:hover { text-decoration: underline; }
-
 .switch { position: relative; display: inline-block; width: 46px; height: 26px; flex-shrink: 0; }
 .switch input { opacity: 0; width: 0; height: 0; }
-.slider {
-  position: absolute; cursor: pointer; inset: 0; background: #232838;
-  border: 1px solid var(--border-strong); transition: 0.25s var(--ease); border-radius: 999px;
-}
-.slider:before {
-  position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px;
-  background: #94a3b8; transition: 0.25s var(--ease); border-radius: 50%;
-}
-input:checked + .slider { background: var(--brand); border-color: var(--brand); box-shadow: 0 0 12px rgba(88,101,242,0.45); }
-input:checked + .slider:before { transform: translateX(20px); background: #ffffff; }
+.slider { position: absolute; cursor: pointer; inset: 0; background: #232838; border: 1px solid var(--border-strong); transition: 0.25s var(--ease); border-radius: 999px; }
+.slider:before { position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px; background: #94a3b8; transition: 0.25s var(--ease); border-radius: 50%; }
+input:checked + .slider { background: var(--brand); border-color: var(--brand); }
+input:checked + .slider:before { transform: translateX(20px); background: #fff; }
 
-.panel-box {
-  background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: var(--radius-md); padding: clamp(16px, 3vw, 24px); margin-bottom: 18px;
-}
-.panel-box h3 { font-size: 1.05rem; margin-bottom: 4px; }
-.panel-sub { font-size: 0.83rem; color: var(--text-secondary); margin-bottom: 16px; }
-.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 14px; }
+/* Panels & Inputs */
+.panel-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: clamp(16px, 3vw, 24px); margin-bottom: 18px; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 14px; margin-top: 12px; }
 .field label { display: block; font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px; }
-.field input, .field select, .field textarea {
+.field input, .field textarea {
   width: 100%; padding: 10px 12px; border-radius: var(--radius-sm);
   background: var(--bg-input); border: 1px solid var(--border);
-  color: var(--text-primary); font-family: inherit; font-size: 0.88rem; transition: border-color 0.2s;
+  color: var(--text-primary); font-family: inherit; font-size: 0.88rem;
 }
-.field textarea { min-height: 84px; resize: vertical; }
-.field input:focus, .field select:focus, .field textarea:focus { outline: none; border-color: var(--brand); }
+.field input:focus, .field textarea:focus { outline: none; border-color: var(--brand); }
 
-.toggle-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 14px;
-  padding: 12px 0; border-bottom: 1px solid rgba(255,255,255,0.05);
+/* Help Gate Modal */
+.modal-backdrop {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.72); backdrop-filter: blur(5px);
+  z-index: 200; display: none; align-items: center; justify-content: center; padding: 16px;
 }
-.toggle-row:last-child { border-bottom: none; padding-bottom: 0; }
-.toggle-row strong { display: block; font-size: 0.9rem; }
-.toggle-row span { font-size: 0.8rem; color: var(--text-secondary); }
+.modal-backdrop.open { display: flex; }
+.modal-card {
+  width: 100%; max-width: 440px; background: var(--bg-surface);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
+  padding: 24px; text-align: center; box-shadow: var(--shadow-lg);
+}
+.spinner {
+  width: 34px; height: 34px; border: 3px solid rgba(255,255,255,0.12);
+  border-top-color: var(--brand); border-radius: 50%; margin: 0 auto 14px;
+  animation: spin 0.75s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
 
+/* 3-Step Coach Mark Tour */
+.coach-bubble {
+  position: fixed; z-index: 220; width: 290px; max-width: calc(100vw - 24px);
+  background: #171c2b; border: 1px solid var(--brand-border);
+  border-radius: var(--radius-md); padding: 16px; box-shadow: var(--shadow-lg);
+  display: none; animation: popIn 0.2s var(--ease);
+}
+.coach-bubble.open { display: block; }
+.coach-step { font-size: 0.72rem; font-weight: 700; color: #a5b4fc; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 6px; }
+.coach-bubble h4 { font-size: 0.98rem; margin-bottom: 6px; }
+.coach-bubble p { font-size: 0.83rem; color: var(--text-secondary); margin-bottom: 14px; }
+.coach-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+/* Save Bar & Toast */
 .save-bar {
-  position: fixed; bottom: 18px; left: 50%;
-  width: calc(100% - 28px); max-width: 560px;
-  transform: translateX(-50%) translateY(calc(100% + 48px));
-  opacity: 0; pointer-events: none;
-  background: #141824; border: 1px solid var(--brand-border);
-  padding: 12px 16px; border-radius: var(--radius-md);
-  box-shadow: 0 24px 55px rgba(0,0,0,0.85);
+  position: fixed; bottom: 18px; left: 50%; width: calc(100% - 28px); max-width: 560px;
+  transform: translateX(-50%) translateY(calc(100% + 48px)); opacity: 0; pointer-events: none;
+  background: #141824; border: 1px solid var(--brand-border); padding: 12px 16px;
+  border-radius: var(--radius-md); box-shadow: var(--shadow-lg);
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-  z-index: 120;
-  transition: transform 0.28s var(--ease), opacity 0.24s var(--ease);
+  z-index: 120; transition: transform 0.26s var(--ease), opacity 0.22s var(--ease);
 }
 .save-bar.visible { transform: translateX(-50%) translateY(0); opacity: 1; pointer-events: auto; }
-
 .toast {
-  position: fixed; top: 80px; right: 20px; z-index: 140;
-  background: #141824; border: 1px solid rgba(34, 197, 94, 0.4); color: #dcfce7;
+  position: fixed; top: 80px; right: 20px; z-index: 250;
+  background: #141824; border: 1px solid rgba(34,197,94,0.4); color: #dcfce7;
   padding: 11px 16px; border-radius: var(--radius-sm); font-size: 0.85rem; font-weight: 600;
   display: flex; align-items: center; gap: 8px; box-shadow: var(--shadow-lg);
-  opacity: 0; transform: translateY(-10px); pointer-events: none; transition: 0.25s var(--ease);
+  opacity: 0; transform: translateY(-10px); pointer-events: none; transition: 0.24s var(--ease);
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 
-footer {
-  border-top: 1px solid var(--border); padding: 28px 0; text-align: center;
-  color: var(--text-muted); font-size: 0.84rem; margin-top: 24px;
-}
+footer { border-top: 1px solid var(--border); padding: 28px 0; text-align: center; color: var(--text-muted); font-size: 0.84rem; margin-top: 28px; }
 
 @media (max-width: 840px) {
-  .nav-links { display: none; }
   .dash-layout { grid-template-columns: 1fr; }
-  .sidebar { border-right: none; border-bottom: 1px solid var(--border); padding: 12px 14px; gap: 8px; }
-  .sidebar-guild { margin-bottom: 0; }
+  .sidebar { border-right: none; border-bottom: 1px solid var(--border); padding: 12px 14px; }
   .sidebar-label { display: none; }
   .sidebar-nav { flex-direction: row; overflow-x: auto; gap: 6px; padding-bottom: 4px; scrollbar-width: none; }
   .sidebar-nav::-webkit-scrollbar { display: none; }
   .side-btn { width: auto; flex-shrink: 0; padding: 8px 12px; font-size: 0.82rem; }
-  .hero-cta .btn { flex: 1 1 auto; min-width: 145px; }
   .search-box { max-width: 100%; }
 }
 `;
 
 // ============================================================================
-// HTML & FULL CLIENT APPLICATION
+// HTML & CLIENT APP
 // ============================================================================
 function renderHTML() {
   const safeCfg = JSON.stringify(CONFIG).replace(/</g, "\\u003c");
@@ -625,146 +724,197 @@ function renderHTML() {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
-  <title>${CONFIG.BOT_NAME} — Discord Server Management, Moderation &amp; Ticketing</title>
+  <title>${CONFIG.BOT_NAME} — Discord Server Management &amp; Ticketing</title>
   <link rel="icon" href="${CONFIG.VELNO_PFP_URL || ""}" />
   <style>${CSS}</style>
 </head>
 <body>
   <div class="bg-mesh"></div>
+  <div class="toast" id="toast">${ICONS.check} <span id="toast-text">Saved</span></div>
 
-  <div class="toast" id="toast">${ICONS.check} <span id="toast-text">Settings saved</span></div>
-
-  <nav class="navbar">
-    <div class="nav-brand" onclick="navigate('landing')">
-      <div class="nav-avatar" id="nav-brand-avatar">V</div>
-      <span>${CONFIG.BOT_NAME}</span>
+  <!-- SLIDE-OUT HAMBURGER MENU -->
+  <div class="drawer-backdrop" id="drawer-backdrop" onclick="toggleDrawer(false)"></div>
+  <aside class="drawer" id="drawer">
+    <div class="drawer-header">
+      <div class="nav-brand" onclick="toggleDrawer(false); navigate('landing');">
+        <div class="nav-avatar" id="drawer-avatar">V</div>
+        <span>${CONFIG.BOT_NAME}</span>
+      </div>
+      <button class="hamburger-btn" style="width:34px;height:34px;" onclick="toggleDrawer(false)">${ICONS.close}</button>
     </div>
-    <div class="nav-links">
-      <a href="#features" onclick="navigate('landing')">Features</a>
-      <a href="#commands" onclick="navigate('landing')">Commands</a>
-      <button onclick="openServersOrLogin()">My Servers</button>
-      <a href="${CONFIG.SUPPORT_URL}" target="_blank" rel="noopener">Support</a>
+
+    <div class="drawer-menu">
+      <button class="drawer-item" data-nav="servers" onclick="drawerGo('servers')">${ICONS.grid} <span data-i18n="menu_setup">Velno Setup</span></button>
+      <button class="drawer-item" data-nav="commands" onclick="drawerGo('commands')">${ICONS.terminal} <span data-i18n="menu_commands">Bot Commands</span></button>
+      <button class="drawer-item" data-nav="help" onclick="drawerGo('help')">${ICONS.help} <span data-i18n="menu_help">Help</span></button>
+      <button class="drawer-item" data-nav="public" onclick="drawerGo('public')">${ICONS.compass} <span data-i18n="menu_public">Public Servers</span></button>
+      <a class="drawer-item" href="${CONFIG.SUPPORT_URL}" target="_blank" rel="noopener">${ICONS.external} <span data-i18n="menu_support">Support Server</span></a>
+      <div class="drawer-sep"></div>
+      <button class="drawer-item" id="drawer-profile-btn" data-nav="profile" onclick="drawerGo('profile')">${ICONS.user} <span data-i18n="menu_profile">Profile Settings</span></button>
+    </div>
+
+    <div class="drawer-footer">
+      <div class="lang-dropdown" id="lang-dropdown"></div>
+      <button class="lang-trigger" id="lang-trigger" onclick="toggleLangMenu(event)">
+        <span class="lang-trigger-left" id="lang-current">🇺🇸 EN</span>
+        ${ICONS.chevronDown}
+      </button>
+    </div>
+  </aside>
+
+  <!-- TOP NAVBAR -->
+  <nav class="navbar">
+    <div class="nav-left">
+      <button class="hamburger-btn" aria-label="Menu" onclick="toggleDrawer(true)">${ICONS.menu}</button>
+      <div class="nav-brand" onclick="navigate('landing')">
+        <div class="nav-avatar" id="nav-brand-avatar">V</div>
+        <span>${CONFIG.BOT_NAME}</span>
+      </div>
     </div>
     <div class="nav-actions" id="nav-auth-area">
-      <a href="/login" class="btn btn-brand btn-sm">Login with Discord</a>
+      <a href="/login" class="btn btn-brand btn-sm" data-i18n="btn_login">Login with Discord</a>
     </div>
   </nav>
 
-  <!-- 1. LANDING PAGE VIEW -->
+  <!-- HELP SERVER GATE MODAL -->
+  <div class="modal-backdrop" id="help-modal">
+    <div class="modal-card" id="help-modal-body"></div>
+  </div>
+
+  <!-- 3-STEP COACH MARK TOUR -->
+  <div class="coach-bubble" id="coach-bubble">
+    <div class="coach-step" id="coach-step">1 of 3</div>
+    <h4 id="coach-title">Protect Your Account</h4>
+    <p id="coach-text">Set a profile password and save your passkey to keep your Velno dashboard settings secure.</p>
+    <div class="coach-actions">
+      <button class="btn btn-ghost btn-sm" onclick="dismissCoach()">Skip</button>
+      <button class="btn btn-brand btn-sm" id="coach-next-btn" onclick="nextCoachStep()">Next</button>
+    </div>
+  </div>
+
+  <!-- 1. LANDING VIEW -->
   <main id="view-landing" class="view active">
     <section class="hero container">
       <div class="hero-banner" id="hero-banner-box"></div>
-      <div class="hero-pill"><span class="live-dot"></span> All Systems Operational &middot; Multi-Server Isolation</div>
-      <h1>Complete Discord control.<br />Built for modern communities.</h1>
+      <div class="hero-pill"><span class="live-dot"></span> <span data-i18n="hero_pill">All Systems Operational &middot; Multi-Server Isolation</span></div>
+      <h1 data-i18n="hero_title">Complete Discord control.<br />Built for modern communities.</h1>
       <p>${CONFIG.BOT_DESCRIPTION}</p>
       <div class="hero-cta">
-        <a href="${CONFIG.BOT_INVITE}" target="_blank" rel="noopener" class="btn btn-primary">${ICONS.plus} Add to Discord</a>
-        <button class="btn btn-brand" id="hero-dash-btn" onclick="openServersOrLogin()">Manage Servers</button>
-        <a href="${CONFIG.SUPPORT_URL}" target="_blank" rel="noopener" class="btn btn-ghost">Support Server</a>
-      </div>
-
-      <div class="stats-strip">
-        <div class="stat-box"><strong>12 Modules</strong><span>Modular per-server toggles</span></div>
-        <div class="stat-box"><strong>Zero Latency</strong><span>Cloudflare Edge + Slash UI</span></div>
-        <div class="stat-box"><strong>99.99% Uptime</strong><span>Isolated server storage</span></div>
-        <div class="stat-box"><strong>Full Audit Logs</strong><span>Every action &amp; transcript saved</span></div>
+        <a href="${CONFIG.BOT_INVITE}" target="_blank" rel="noopener" class="btn btn-primary">${ICONS.plus} <span data-i18n="btn_add">Add to Discord</span></a>
+        <button class="btn btn-brand" onclick="openServersOrLogin()">${ICONS.grid} <span data-i18n="btn_setup">Velno Setup</span></button>
+        <button class="btn btn-ghost" onclick="navigate('commands')">${ICONS.terminal} <span data-i18n="menu_commands">Bot Commands</span></button>
       </div>
     </section>
 
-    <section class="section container" id="features">
-      <div class="section-head">
-        <h2>Everything a flagship Discord bot needs</h2>
-        <p>Configure every module per server with instant toggles, channel pickers, role hierarchies, and automated workflows.</p>
-      </div>
+    <section class="section container">
       <div class="features-grid">
-        <div class="feature-card">
-          <div class="svg-badge">${ICONS.shield}</div>
-          <h3>Moderation &amp; Case Logs</h3>
-          <p>Timed mutes, warnings, kicks, bans, proof attachments, mod hierarchy protection, and full case history.</p>
-        </div>
-        <div class="feature-card">
-          <div class="svg-badge">${ICONS.automod}</div>
-          <h3>Auto-Moderation &amp; Anti-Spam</h3>
-          <p>Automated anti-invite, mass-mention protection, link filters, bad-word rules, and raid lockdown triggers.</p>
-        </div>
-        <div class="feature-card">
-          <div class="svg-badge">${ICONS.ticket}</div>
-          <h3>Multi-Panel Tickets</h3>
-          <p>Dropdown categories, priority levels, staff claiming, ticket transfers, inactivity auto-close, and HTML transcripts.</p>
-        </div>
-        <div class="feature-card">
-          <div class="svg-badge">${ICONS.apps}</div>
-          <h3>Staff Applications</h3>
-          <p>Interactive modal forms, account age &amp; tenure checks, reviewer claiming, custom decision DMs, and auto-roles.</p>
-        </div>
-        <div class="feature-card">
-          <div class="svg-badge">${ICONS.staff}</div>
-          <h3>Staff Management &amp; Strikes</h3>
-          <p>Promotions, demotions, severity-based staff strikes with auto-expiry, and official staff announcement embeds.</p>
-        </div>
-        <div class="feature-card">
-          <div class="svg-badge">${ICONS.loa}</div>
-          <h3>Leave of Absence (LOA)</h3>
-          <p>Guided DM LOA requests, one-click approve/deny buttons, automatic role backup &amp; restore, and active LOA rosters.</p>
-        </div>
-        <div class="feature-card">
-          <div class="svg-badge">${ICONS.quota}</div>
-          <h3>Staff Quotas &amp; Leaderboards</h3>
-          <p>Track weekly message and moderation action quotas per staff role with automated weekly resets and leaderboards.</p>
-        </div>
-        <div class="feature-card">
-          <div class="svg-badge">${ICONS.roles}</div>
-          <h3>Reaction Roles &amp; Verification</h3>
-          <p>Button role menus, member join auto-roles, booster rewards, and anti-bot verification gates.</p>
-        </div>
+        <div class="card"><div class="svg-badge">${ICONS.shield}</div><h3>Moderation Suite</h3><p>Timed mutes, warnings, bans, proof attachments, and case logs via <code>/mod</code> commands.</p></div>
+        <div class="card"><div class="svg-badge">${ICONS.ticket}</div><h3>Tickets &amp; Transcripts</h3><p>Multi-panel dropdowns, priority selectors, staff claiming, and exported HTML transcripts.</p></div>
+        <div class="card"><div class="svg-badge">${ICONS.apps}</div><h3>Staff Applications</h3><p>Modal forms, reviewer claiming, custom decision DMs, and auto-role assignment.</p></div>
+        <div class="card"><div class="svg-badge">${ICONS.staff}</div><h3>Staff Management &amp; LOA</h3><p>Promotions, demotions, strikes with expiry, and DM Leave of Absence requests.</p></div>
       </div>
     </section>
-
-    <section class="section container" id="commands">
-      <div class="section-head">
-        <h2>Core Slash Commands</h2>
-        <p>Clean, fast slash commands synced directly with your web dashboard configuration.</p>
-      </div>
-      <div class="cmd-list">
-        <div class="cmd-item"><code>/mod mute &middot; /mod warn &middot; /mod ban &middot; /mod unmute</code><span>Full moderation suite with reason, duration, and attachment proof logging.</span></div>
-        <div class="cmd-item"><code>/ticket panel &middot; /ticket close</code><span>Deploy multi-category ticket panels and export clean HTML transcripts.</span></div>
-        <div class="cmd-item"><code>/apply &middot; /application review</code><span>Launch staff application modals and manage accept/deny decisions.</span></div>
-        <div class="cmd-item"><code>/promote &middot; /demote &middot; /strike</code><span>Manage staff ranks, issue timed strikes, and post roster updates.</span></div>
-        <div class="cmd-item"><code>/loa request &middot; /loa list</code><span>Submit DM leave requests with automatic role backup and restoration.</span></div>
-        <div class="cmd-item"><code>/quota check &middot; /quota leaderboard</code><span>Inspect weekly staff message and moderation quota progress.</span></div>
-      </div>
-    </section>
-
-    <footer>
-      <div class="container">
-        <strong>${CONFIG.BOT_NAME}</strong> &copy; 2026 &middot; <a href="${CONFIG.SUPPORT_URL}" target="_blank" rel="noopener">Support Server</a> &middot; <a href="${CONFIG.BOT_INVITE}" target="_blank" rel="noopener">Invite Bot</a>
-      </div>
-    </footer>
   </main>
 
-  <!-- 2. SERVER SELECTOR VIEW -->
-  <section id="view-servers" class="view container">
-    <div class="servers-topbar">
+  <!-- 2. BOT COMMANDS VIEW (NO SETUP COMMANDS) -->
+  <section id="view-commands" class="view container">
+    <div class="page-head">
       <div>
-        <h2>Select a Server</h2>
-        <p style="color: var(--text-secondary); font-size: 0.9rem;">Servers where you hold Administrator or Manage Server permissions.</p>
+        <h2>Bot Commands</h2>
+        <p>Every active Velno command for daily moderation, tickets, staff management, LOA, and quotas.</p>
+      </div>
+      <div class="search-box">
+        ${ICONS.search}
+        <input type="text" id="cmd-search" placeholder="Search commands..." oninput="renderCommands()" />
+      </div>
+    </div>
+    <div class="filter-tabs" style="margin-bottom:18px;" id="cmd-filters">
+      <button class="filter-tab active" onclick="filterCmds('All', this)">All</button>
+      <button class="filter-tab" onclick="filterCmds('Moderation', this)">Moderation</button>
+      <button class="filter-tab" onclick="filterCmds('Tickets', this)">Tickets</button>
+      <button class="filter-tab" onclick="filterCmds('Applications', this)">Applications</button>
+      <button class="filter-tab" onclick="filterCmds('Management', this)">Management</button>
+      <button class="filter-tab" onclick="filterCmds('LOA', this)">LOA</button>
+      <button class="filter-tab" onclick="filterCmds('Quotas', this)">Quotas</button>
+    </div>
+    <div class="cmd-grid" id="cmd-grid" style="padding-bottom:64px;"></div>
+  </section>
+
+  <!-- 3. HELP CENTER VIEW -->
+  <section id="view-help" class="view container">
+    <div class="page-head">
+      <div>
+        <h2>Help &amp; Support Center</h2>
+        <p>Everything you can get assistance with from the Velno team and community helpers.</p>
+      </div>
+      <button class="btn btn-brand" onclick="triggerHelpGate()">${ICONS.help} Get Help Now</button>
+    </div>
+
+    <div class="panel-box" style="margin-bottom:22px;">
+      <h3>Before opening a support request</h3>
+      <p style="color:var(--text-secondary); font-size:0.88rem; margin-top:6px;">
+        Clicking <strong>Get Help Now</strong> will verify whether your Discord account is a member of our official help server. If you are already inside, we will send you directly to the dedicated help channel. If not, you will be prompted to join first so our staff can ping you and resolve your issue smoothly.
+      </p>
+    </div>
+
+    <div class="help-grid" style="padding-bottom:48px;">
+      <div class="card"><div class="svg-badge">${ICONS.shield}</div><h3>Moderation &amp; Hierarchy Issues</h3><p>Fix missing permissions, mute role positioning, <code>/mod</code> command failures, or case log delivery errors.</p></div>
+      <div class="card"><div class="svg-badge">${ICONS.ticket}</div><h3>Ticket Panels &amp; Transcripts</h3><p>Troubleshoot dropdown menus, category limits, claiming permissions, or missing HTML transcript logs.</p></div>
+      <div class="card"><div class="svg-badge">${ICONS.apps}</div><h3>Staff Applications &amp; Decisions</h3><p>Help with modal form questions, eligibility checks, reviewer role pings, and automatic role assignment.</p></div>
+      <div class="card"><div class="svg-badge">${ICONS.staff}</div><h3>Staff Management &amp; Strikes</h3><p>Resolve issues with promotions, demotions, strike auto-expiration timers, or announcement channels.</p></div>
+      <div class="card"><div class="svg-badge">${ICONS.loa}</div><h3>LOA &amp; Role Backup Errors</h3><p>Assistance when DM wizards time out or backed-up roles fail to restore after an LOA ends.</p></div>
+      <div class="card"><div class="svg-badge">${ICONS.lock}</div><h3>Dashboard Login &amp; Billing</h3><p>Report OAuth2 login issues, server sync delays, passkey resets, or feature requests directly to developers.</p></div>
+    </div>
+  </section>
+
+  <!-- 4. PUBLIC SERVERS VIEW -->
+  <section id="view-public" class="view container">
+    <div class="page-head">
+      <div>
+        <h2>Public Servers</h2>
+        <p>Discover top communities powered by Velno.</p>
+      </div>
+      <div class="search-box">
+        ${ICONS.search}
+        <input type="text" id="public-search" placeholder="Search public servers..." oninput="renderPublicServers()" />
+      </div>
+    </div>
+    <div class="filter-tabs" style="margin-bottom:18px;">
+      <button class="filter-tab active" onclick="filterPublic('all', this)">All Categories</button>
+      <button class="filter-tab" onclick="filterPublic('Gaming', this)">Gaming</button>
+      <button class="filter-tab" onclick="filterPublic('Community', this)">Community</button>
+      <button class="filter-tab" onclick="filterPublic('Development', this)">Development</button>
+    </div>
+    <div class="server-grid" id="public-grid"></div>
+    <div style="text-align:center; padding-bottom:56px;" id="show-all-wrap">
+      <button class="btn btn-ghost" id="show-all-btn" onclick="toggleShowAllPublic()">Show All Servers</button>
+    </div>
+  </section>
+
+  <!-- 5. VELNO SETUP (YOUR SERVERS) VIEW -->
+  <section id="view-servers" class="view container">
+    <div class="page-head">
+      <div>
+        <h2>Velno Setup &mdash; Your Servers</h2>
+        <p>Select a server you manage to toggle modules and configure settings.</p>
       </div>
       <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+        <div class="search-box" style="max-width:210px;">
+          ${ICONS.search}
+          <input type="text" id="my-server-search" placeholder="Search your servers..." oninput="renderServerGrid()" />
+        </div>
         <div class="filter-tabs">
-          <button class="filter-tab active" data-filter="all" onclick="filterServers('all', this)">All Servers</button>
+          <button class="filter-tab active" data-filter="all" onclick="filterServers('all', this)">All</button>
           <button class="filter-tab" data-filter="active" onclick="filterServers('active', this)">Velno Added</button>
           <button class="filter-tab" data-filter="invite" onclick="filterServers('invite', this)">Add Bot</button>
         </div>
         <button class="btn btn-ghost btn-sm" onclick="loadGuilds()">Refresh</button>
       </div>
     </div>
-
-    <div class="server-grid" id="server-grid">
-      <p style="color: var(--text-muted);">Loading your Discord servers...</p>
-    </div>
+    <div class="server-grid" id="server-grid"></div>
   </section>
 
-  <!-- 3. PER-SERVER CONTROL DASHBOARD -->
+  <!-- 6. PER-SERVER DASHBOARD -->
   <section id="view-dashboard" class="view">
     <div class="dash-layout">
       <aside class="sidebar">
@@ -775,231 +925,92 @@ function renderHTML() {
             <div id="side-guild-meta" style="font-size:0.74rem; color:var(--text-muted);">Managing</div>
           </div>
         </div>
-
         <div class="sidebar-nav">
           <button class="side-btn" onclick="navigate('servers')">${ICONS.back} Switch Server</button>
-
           <div class="sidebar-label">Overview</div>
           <button class="side-btn active" data-tab="overview" onclick="switchTab('overview', this)">${ICONS.grid} All Modules</button>
-          <button class="side-btn" data-tab="general" onclick="switchTab('general', this)">${ICONS.sliders} General &amp; Embeds</button>
-
-          <div class="sidebar-label">Security &amp; Mod</div>
           <button class="side-btn" data-tab="moderation" onclick="switchTab('moderation', this)">${ICONS.shield} Moderation</button>
-          <button class="side-btn" data-tab="automod" onclick="switchTab('automod', this)">${ICONS.automod} Auto-Mod</button>
-          <button class="side-btn" data-tab="logs" onclick="switchTab('logs', this)">${ICONS.logs} Audit Logs</button>
-
-          <div class="sidebar-label">Staff &amp; Operations</div>
-          <button class="side-btn" data-tab="management" onclick="switchTab('management', this)">${ICONS.staff} Staff &amp; LOA</button>
-          <button class="side-btn" data-tab="quotas" onclick="switchTab('quotas', this)">${ICONS.quota} Quotas</button>
-
-          <div class="sidebar-label">Support &amp; Community</div>
           <button class="side-btn" data-tab="tickets" onclick="switchTab('tickets', this)">${ICONS.ticket} Tickets</button>
           <button class="side-btn" data-tab="applications" onclick="switchTab('applications', this)">${ICONS.apps} Applications</button>
-          <button class="side-btn" data-tab="welcome" onclick="switchTab('welcome', this)">${ICONS.welcome} Welcome &amp; Roles</button>
-          <button class="side-btn" data-tab="community" onclick="switchTab('community', this)">${ICONS.star} Starboard &amp; Sticky</button>
+          <button class="side-btn" data-tab="management" onclick="switchTab('management', this)">${ICONS.staff} Staff &amp; LOA</button>
+          <button class="side-btn" data-tab="quotas" onclick="switchTab('quotas', this)">${ICONS.quota} Quotas</button>
         </div>
       </aside>
-
       <div class="dash-main">
-        <div id="tab-overview" class="dash-tab">
-          <div class="dash-header-bar">
-            <div>
-              <h2>Server Modules</h2>
-              <p>Enable, disable, and configure individual features for this server.</p>
-            </div>
-            <div class="search-box">
-              ${ICONS.search}
-              <input type="text" id="module-search" placeholder="Search modules..." oninput="renderModules()" />
-            </div>
-          </div>
-          <div class="modules-grid" id="modules-grid"></div>
-        </div>
-
-        <div id="tab-general" class="dash-tab" style="display:none;">
-          <div class="dash-header-bar">
-            <div><h2>General &amp; Bot Appearance</h2><p>Customize Velno's embed accent color, timezone, and command behavior.</p></div>
-          </div>
-          <div class="panel-box">
-            <h3>Core Server Settings</h3>
-            <p class="panel-sub">Applied globally to all embeds and logs generated in this server.</p>
-            <div class="form-grid">
-              <div class="field"><label>Bot Nickname in Server</label><input data-cfg="bot_nickname" placeholder="Velno" /></div>
-              <div class="field"><label>Primary Embed Color (Hex)</label><input data-cfg="embed_color" placeholder="#5865F2" /></div>
-              <div class="field"><label>Server Timezone</label><input data-cfg="timezone" placeholder="UTC" /></div>
-              <div class="field"><label>Bot Updates / Status Channel ID</label><input data-cfg="bot_status_channel_id" placeholder="Channel ID" /></div>
-            </div>
-          </div>
-        </div>
-
+        <div id="tab-overview" class="dash-tab"><div class="modules-grid" id="modules-grid"></div></div>
         <div id="tab-moderation" class="dash-tab" style="display:none;">
-          <div class="dash-header-bar">
-            <div><h2>Moderation &amp; Hierarchy</h2><p>Configure mod logs, mute roles, DM notifications, and staff permission tiers.</p></div>
-          </div>
-          <div class="panel-box">
-            <h3>Channels &amp; Role Hierarchy</h3>
-            <p class="panel-sub">Members with Management or Admin roles bypass lower-tier mod restrictions.</p>
-            <div class="form-grid">
-              <div class="field"><label>Mod Log Channel ID</label><input data-cfg="mod_log_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>Mute Role ID</label><input data-cfg="mute_role_id" placeholder="Role ID" /></div>
-              <div class="field"><label>Moderator Base Role ID</label><input data-cfg="mod_base_role_id" placeholder="Lowest mod role ID" /></div>
-              <div class="field"><label>Management Role IDs (comma-separated)</label><input data-cfg="management_role_ids" placeholder="role_id_1, role_id_2" /></div>
-              <div class="field"><label>Admin Role IDs (comma-separated)</label><input data-cfg="admin_role_ids" placeholder="role_id_1, role_id_2" /></div>
-              <div class="field"><label>Max Warnings Before Auto-Mute</label><input type="number" data-cfg="warn_threshold" placeholder="3" /></div>
-            </div>
-          </div>
-          <div class="panel-box">
-            <h3>Moderation Behavior</h3>
-            <div class="toggle-row">
-              <div><strong>DM User on Punishment</strong><span>Send a clean embed DM with reason and duration when warned, muted, or banned.</span></div>
-              <label class="switch"><input type="checkbox" data-bool="mod_dm_user" /><span class="slider"></span></label>
-            </div>
-            <div class="toggle-row">
-              <div><strong>Require Proof Attachment on Bans</strong><span>Prompt moderators to attach screenshot/message proof when issuing bans.</span></div>
-              <label class="switch"><input type="checkbox" data-bool="mod_require_proof" /><span class="slider"></span></label>
-            </div>
-          </div>
+          <div class="panel-box"><h3>Moderation Settings</h3><div class="form-grid">
+            <div class="field"><label>Mod Log Channel ID</label><input data-cfg="mod_log_channel_id" placeholder="Channel ID" /></div>
+            <div class="field"><label>Mute Role ID</label><input data-cfg="mute_role_id" placeholder="Role ID" /></div>
+            <div class="field"><label>Mod Base Role ID</label><input data-cfg="mod_base_role_id" placeholder="Role ID" /></div>
+          </div></div>
         </div>
-
-        <div id="tab-automod" class="dash-tab" style="display:none;">
-          <div class="dash-header-bar">
-            <div><h2>Auto-Moderation &amp; Anti-Spam</h2><p>Automatically block Discord invites, mass mentions, and spam floods.</p></div>
-          </div>
-          <div class="panel-box">
-            <h3>Automated Filters</h3>
-            <div class="toggle-row">
-              <div><strong>Anti-Discord Invites</strong><span>Delete external discord.gg invite links posted by non-staff members.</span></div>
-              <label class="switch"><input type="checkbox" data-bool="automod_invites" /><span class="slider"></span></label>
-            </div>
-            <div class="toggle-row">
-              <div><strong>Mass Mention Protection</strong><span>Block messages pinging more than 5 users or roles at once.</span></div>
-              <label class="switch"><input type="checkbox" data-bool="automod_mentions" /><span class="slider"></span></label>
-            </div>
-            <div class="toggle-row">
-              <div><strong>Anti-Spam Flood Guard</strong><span>Automatically timeout users sending more than 6 messages in 5 seconds.</span></div>
-              <label class="switch"><input type="checkbox" data-bool="automod_spam" /><span class="slider"></span></label>
-            </div>
-            <div class="form-grid" style="margin-top:16px;">
-              <div class="field"><label>Auto-Mod Alert Channel ID</label><input data-cfg="automod_log_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>Ignored Channel IDs</label><input data-cfg="automod_ignored_channels" placeholder="channel_id_1, channel_id_2" /></div>
-            </div>
-          </div>
-        </div>
-
-        <div id="tab-logs" class="dash-tab" style="display:none;">
-          <div class="dash-header-bar">
-            <div><h2>Server &amp; Dashboard Audit Logs</h2><p>Route message edits, deletions, voice activity, and member updates to log channels.</p></div>
-          </div>
-          <div class="panel-box">
-            <div class="form-grid">
-              <div class="field"><label>Message Edit/Delete Log Channel ID</label><input data-cfg="log_messages_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>Member Join/Leave Log Channel ID</label><input data-cfg="log_members_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>Role &amp; Channel Update Log ID</label><input data-cfg="log_server_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>Voice Activity Log Channel ID</label><input data-cfg="log_voice_channel_id" placeholder="Channel ID" /></div>
-            </div>
-          </div>
-        </div>
-
-        <div id="tab-management" class="dash-tab" style="display:none;">
-          <div class="dash-header-bar">
-            <div><h2>Staff Management &amp; LOA</h2><p>Manage staff promotions, strike expiration, and Leave of Absence workflows.</p></div>
-          </div>
-          <div class="panel-box">
-            <h3>Staff Roster &amp; Announcements</h3>
-            <div class="form-grid">
-              <div class="field"><label>Staff Base Role ID</label><input data-cfg="staff_base_role_id" placeholder="Role ID" /></div>
-              <div class="field"><label>Staff Announcements Channel ID</label><input data-cfg="staff_announce_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>Strike Auto-Expire (Days)</label><input type="number" data-cfg="strike_expiry_days" placeholder="30" /></div>
-            </div>
-          </div>
-          <div class="panel-box">
-            <h3>Leave of Absence (LOA) Settings</h3>
-            <div class="form-grid">
-              <div class="field"><label>LOA Approval Channel ID</label><input data-cfg="loa_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>On-LOA Role ID</label><input data-cfg="loa_role_id" placeholder="Role ID" /></div>
-              <div class="field"><label>Min LOA Duration (Days)</label><input type="number" data-cfg="loa_min_days" placeholder="2" /></div>
-              <div class="field"><label>Max LOA Duration (Days)</label><input type="number" data-cfg="loa_max_days" placeholder="30" /></div>
-            </div>
-          </div>
-        </div>
-
-        <div id="tab-quotas" class="dash-tab" style="display:none;">
-          <div class="dash-header-bar">
-            <div><h2>Staff Quotas</h2><p>Set weekly activity targets and automated leaderboard reporting.</p></div>
-          </div>
-          <div class="panel-box">
-            <div class="form-grid">
-              <div class="field"><label>Primary Tracked Staff Role ID</label><input data-cfg="quota_role_id" placeholder="Role ID" /></div>
-              <div class="field"><label>Min Weekly Messages</label><input type="number" data-cfg="quota_min_messages" placeholder="50" /></div>
-              <div class="field"><label>Min Weekly Mod Actions</label><input type="number" data-cfg="quota_min_mods" placeholder="5" /></div>
-              <div class="field"><label>Quota Report Channel ID</label><input data-cfg="quota_report_channel_id" placeholder="Channel ID" /></div>
-            </div>
-          </div>
-        </div>
-
         <div id="tab-tickets" class="dash-tab" style="display:none;">
-          <div class="dash-header-bar">
-            <div><h2>Tickets &amp; HTML Transcripts</h2><p>Configure ticket categories, staff claiming, auto-close timers, and transcript logs.</p></div>
-          </div>
-          <div class="panel-box">
-            <div class="form-grid">
-              <div class="field"><label>Ticket Category Channel ID</label><input data-cfg="ticket_category_id" placeholder="Category ID" /></div>
-              <div class="field"><label>Transcript Log Channel ID</label><input data-cfg="transcript_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>Support Team Role ID</label><input data-cfg="ticket_support_role_id" placeholder="Role ID" /></div>
-              <div class="field"><label>Max Open Tickets Per User</label><input type="number" data-cfg="ticket_max_open" placeholder="3" /></div>
-              <div class="field"><label>Inactivity Reminder (Hours)</label><input type="number" data-cfg="ticket_reminder_hours" placeholder="24" /></div>
-              <div class="field"><label>Auto-Close After (Hours)</label><input type="number" data-cfg="ticket_autoclose_hours" placeholder="48" /></div>
-            </div>
-          </div>
+          <div class="panel-box"><h3>Ticket Settings</h3><div class="form-grid">
+            <div class="field"><label>Category ID</label><input data-cfg="ticket_category_id" placeholder="Category ID" /></div>
+            <div class="field"><label>Transcript Channel ID</label><input data-cfg="transcript_channel_id" placeholder="Channel ID" /></div>
+          </div></div>
         </div>
-
         <div id="tab-applications" class="dash-tab" style="display:none;">
-          <div class="dash-header-bar">
-            <div><h2>Staff Applications</h2><p>Control applicant requirements, review channels, and automated acceptance roles.</p></div>
-          </div>
-          <div class="panel-box">
-            <div class="form-grid">
-              <div class="field"><label>Submissions Review Channel ID</label><input data-cfg="app_review_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>Accepted Auto-Role ID</label><input data-cfg="app_accept_role_id" placeholder="Role ID" /></div>
-              <div class="field"><label>Min Discord Account Age (Days)</label><input type="number" data-cfg="app_min_account_days" placeholder="14" /></div>
-              <div class="field"><label>Min Server Membership (Days)</label><input type="number" data-cfg="app_min_server_days" placeholder="7" /></div>
-              <div class="field"><label>Re-apply Cooldown (Hours)</label><input type="number" data-cfg="app_cooldown_hours" placeholder="72" /></div>
-            </div>
-          </div>
+          <div class="panel-box"><h3>Application Settings</h3><div class="form-grid">
+            <div class="field"><label>Review Channel ID</label><input data-cfg="app_review_channel_id" placeholder="Channel ID" /></div>
+            <div class="field"><label>Accept Auto-Role ID</label><input data-cfg="app_accept_role_id" placeholder="Role ID" /></div>
+          </div></div>
         </div>
+        <div id="tab-management" class="dash-tab" style="display:none;">
+          <div class="panel-box"><h3>Staff &amp; LOA Settings</h3><div class="form-grid">
+            <div class="field"><label>Staff Announce Channel ID</label><input data-cfg="staff_announce_channel_id" placeholder="Channel ID" /></div>
+            <div class="field"><label>LOA Channel ID</label><input data-cfg="loa_channel_id" placeholder="Channel ID" /></div>
+          </div></div>
+        </div>
+        <div id="tab-quotas" class="dash-tab" style="display:none;">
+          <div class="panel-box"><h3>Quota Settings</h3><div class="form-grid">
+            <div class="field"><label>Tracked Role ID</label><input data-cfg="quota_role_id" placeholder="Role ID" /></div>
+            <div class="field"><label>Min Weekly Messages</label><input type="number" data-cfg="quota_min_messages" placeholder="50" /></div>
+          </div></div>
+        </div>
+      </div>
+    </div>
+  </section>
 
-        <div id="tab-welcome" class="dash-tab" style="display:none;">
-          <div class="dash-header-bar">
-            <div><h2>Welcome, Goodbye &amp; Auto-Roles</h2><p>Greet new members, reward server boosters, and configure verification gates.</p></div>
-          </div>
-          <div class="panel-box">
-            <div class="form-grid">
-              <div class="field"><label>Welcome Channel ID</label><input data-cfg="welcome_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>Goodbye Channel ID</label><input data-cfg="goodbye_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>Boosts Announcement Channel ID</label><input data-cfg="boosts_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>Join Auto-Role ID</label><input data-cfg="members_role_id" placeholder="Role ID" /></div>
-              <div class="field"><label>Server Booster Role ID</label><input data-cfg="booster_role_id" placeholder="Role ID" /></div>
-              <div class="field"><label>Verification Gate Channel ID</label><input data-cfg="verify_channel_id" placeholder="Channel ID" /></div>
-            </div>
-            <div class="field" style="margin-top:14px;">
-              <label>Welcome Message Template (supports {user}, {server}, {memberCount})</label>
-              <textarea data-cfg="welcome_message" placeholder="Welcome {user} to {server}! You are member #{memberCount}."></textarea>
-            </div>
-          </div>
-        </div>
+  <!-- 7. PROFILE SETTINGS & PASSKEY PASSWORD -->
+  <section id="view-profile" class="view container" style="max-width:780px; padding-bottom:64px;">
+    <div class="page-head">
+      <div><h2>Profile Settings</h2><p>Manage your Velno profile info, custom bio, password, and passkey security.</p></div>
+    </div>
 
-        <div id="tab-community" class="dash-tab" style="display:none;">
-          <div class="dash-header-bar">
-            <div><h2>Starboard &amp; Sticky Messages</h2><p>Highlight top community posts and keep pinned info at the bottom of active channels.</p></div>
-          </div>
-          <div class="panel-box">
-            <div class="form-grid">
-              <div class="field"><label>Starboard Channel ID</label><input data-cfg="starboard_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>Required Star Reactions</label><input type="number" data-cfg="starboard_threshold" placeholder="5" /></div>
-              <div class="field"><label>Sticky Message Channel ID</label><input data-cfg="sticky_channel_id" placeholder="Channel ID" /></div>
-              <div class="field"><label>Sticky Repost Interval (Messages)</label><input type="number" data-cfg="sticky_interval" placeholder="5" /></div>
-            </div>
-          </div>
+    <div class="panel-box">
+      <h3>General Profile</h3>
+      <div class="form-grid">
+        <div class="field"><label>Profile ID</label><input id="prof-id" readonly /></div>
+        <div class="field"><label>Display Name</label><input id="prof-name" placeholder="Your display name" /></div>
+      </div>
+      <div class="field" style="margin-top:12px;">
+        <label>Profile Bio</label>
+        <textarea id="prof-bio" placeholder="Tell communities about yourself..."></textarea>
+      </div>
+      <button class="btn btn-brand btn-sm" style="margin-top:14px;" onclick="saveProfileGeneral()">Save Profile Info</button>
+    </div>
+
+    <div class="panel-box" id="passkey-section">
+      <h3>Set Password &amp; Passkey</h3>
+      <p style="color:var(--text-secondary); font-size:0.84rem; margin:4px 0 12px;">
+        Your password is protected by a saved <strong>Passkey</strong>. To change your password later, you must enter your current passkey.
+      </p>
+      <div class="form-grid">
+        <div class="field" id="verify-passkey-wrap" style="display:none;">
+          <label>Current Passkey (required to change password)</label>
+          <input id="prof-verify-passkey" placeholder="Enter your saved passkey" />
         </div>
+        <div class="field"><label>New Password</label><input type="password" id="prof-new-pw" placeholder="Enter a strong password" /></div>
+        <div class="field">
+          <label>Your Passkey</label>
+          <input id="prof-passkey-display" readonly placeholder="Generated when you save" />
+        </div>
+      </div>
+      <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:14px;">
+        <button class="btn btn-brand btn-sm" onclick="saveProfilePassword()">Save Password &amp; Passkey</button>
+        <button class="btn btn-ghost btn-sm" onclick="copyPasskey()">Copy Passkey</button>
       </div>
     </div>
   </section>
@@ -1013,35 +1024,104 @@ function renderHTML() {
     </div>
   </div>
 
+  <footer>
+    <div class="container"><strong>${CONFIG.BOT_NAME}</strong> &copy; 2026 &middot; <a href="${CONFIG.SUPPORT_URL}" target="_blank">Support Server</a></div>
+  </footer>
+
   <script>
     const VELNO_CFG = ${safeCfg};
     const VELNO_ICONS = ${safeIcons};
 
+    // World Languages (Flag + Full Name in dropdown, Flag + Short Code when closed)
+    const LANGUAGES = [
+      { code: "EN", flag: "🇺🇸", name: "English" },
+      { code: "HI", flag: "🇮🇳", name: "Hindi" },
+      { code: "FR", flag: "🇫🇷", name: "French" },
+      { code: "JA", flag: "🇯🇵", name: "Japanese" },
+      { code: "CH", flag: "🇨🇳", name: "Chinese" },
+      { code: "SP", flag: "🇪🇸", name: "Spanish" },
+      { code: "DU", flag: "🇩🇪", name: "Dutch / German" },
+      { code: "TU", flag: "🇹🇷", name: "Turkish" },
+      { code: "AR", flag: "🇸🇦", name: "Arabic (Saudi Arabia)" },
+      { code: "PT", flag: "🇧🇷", name: "Portuguese" },
+      { code: "RU", flag: "🇷🇺", name: "Russian" },
+      { code: "KO", flag: "🇰🇷", name: "Korean" },
+      { code: "IT", flag: "🇮🇹", name: "Italian" },
+      { code: "ID", flag: "🇮🇩", name: "Indonesian" },
+      { code: "VI", flag: "🇻🇳", name: "Vietnamese" },
+      { code: "TH", flag: "🇹🇭", name: "Thai" },
+      { code: "PL", flag: "🇵🇱", name: "Polish" },
+      { code: "UK", flag: "🇺🇦", name: "Ukrainian" },
+      { code: "TL", flag: "🇵🇭", name: "Filipino" },
+      { code: "BN", flag: "🇧🇩", name: "Bengali" },
+      { code: "MS", flag: "🇲🇾", name: "Malay" },
+      { code: "SV", flag: "🇸🇪", name: "Swedish" },
+      { code: "NO", flag: "🇳🇴", name: "Norwegian" },
+      { code: "DA", flag: "🇩🇰", name: "Danish" },
+      { code: "FI", flag: "🇫🇮", name: "Finnish" },
+    ];
+
+    const I18N = {
+      EN: { menu_setup: "Velno Setup", menu_commands: "Bot Commands", menu_help: "Help", menu_public: "Public Servers", menu_support: "Support Server", menu_profile: "Profile Settings", btn_login: "Login with Discord", btn_add: "Add to Discord", btn_setup: "Velno Setup" },
+      HI: { menu_setup: "वेलनो सेटअप", menu_commands: "बॉट कमांड्स", menu_help: "मदद", menu_public: "पब्लिक सर्वर", menu_support: "सपोर्ट सर्वर", menu_profile: "प्रोफ़ाइल सेटिंग्स", btn_login: "डिस्कॉर्ड लॉगिन", btn_add: "डिस्कॉर्ड में जोड़ें", btn_setup: "वेलनो सेटअप" },
+      FR: { menu_setup: "Configuration", menu_commands: "Commandes", menu_help: "Aide", menu_public: "Serveurs Publics", menu_support: "Serveur Support", menu_profile: "Profil", btn_login: "Connexion Discord", btn_add: "Ajouter à Discord", btn_setup: "Configuration" },
+      SP: { menu_setup: "Configurar Velno", menu_commands: "Comandos", menu_help: "Ayuda", menu_public: "Servidores Públicos", menu_support: "Soporte", menu_profile: "Perfil", btn_login: "Entrar con Discord", btn_add: "Añadir a Discord", btn_setup: "Configurar" },
+      AR: { menu_setup: "إعداد فيلنو", menu_commands: "الأوامر", menu_help: "مساعدة", menu_public: "الخوادم العامة", menu_support: "خادم الدعم", menu_profile: "الملف الشخصي", btn_login: "تسجيل الدخول", btn_add: "إضافة إلى ديسكورد", btn_setup: "إعداد فيلنو" },
+    };
+
+    // Bot Commands (Non-setup only, with /mod prefix)
+    const COMMANDS = [
+      { name: "/mod mute", cat: "Moderation", usage: "/mod mute @user [duration] [reason]", desc: "Temporarily mute a member with automatic unmute expiration and mod log entry." },
+      { name: "/mod unmute", cat: "Moderation", usage: "/mod unmute @user [reason]", desc: "Remove an active mute immediately and notify the mod log channel." },
+      { name: "/mod warn", cat: "Moderation", usage: "/mod warn @user [reason]", desc: "Issue a formal warning logged to the user's server moderation history." },
+      { name: "/mod ban", cat: "Moderation", usage: "/mod ban @user [reason] [proof]", desc: "Ban a member from the server with optional screenshot proof attachment." },
+      { name: "/ticket close", cat: "Tickets", usage: "/ticket close [reason]", desc: "Close the current ticket and generate a downloadable HTML transcript." },
+      { name: "/ticket claim", cat: "Tickets", usage: "/ticket claim", desc: "Assign yourself as the active staff handler for the ticket." },
+      { name: "/apply", cat: "Applications", usage: "/apply", desc: "Open the interactive multi-step staff application form." },
+      { name: "/application review", cat: "Applications", usage: "/application review <id>", desc: "Claim, accept, or deny a pending staff application with custom DM feedback." },
+      { name: "/promote", cat: "Management", usage: "/promote @staff @role [reason]", desc: "Promote a staff member and post an official announcement embed." },
+      { name: "/demote", cat: "Management", usage: "/demote @staff @role [reason]", desc: "Demote a staff member with automatic hierarchy validation and logging." },
+      { name: "/strike", cat: "Management", usage: "/strike @staff <severity> [reason]", desc: "Issue a timed staff strike with automatic expiration tracking." },
+      { name: "/loa request", cat: "LOA", usage: "/loa request", desc: "Start the guided DM wizard to submit a Leave of Absence request." },
+      { name: "/loa list", cat: "LOA", usage: "/loa list", desc: "View all currently active approved staff LOAs and return dates." },
+      { name: "/quota check", cat: "Quotas", usage: "/quota check [@user]", desc: "Check weekly message and moderation action quota progress." },
+      { name: "/quota leaderboard", cat: "Quotas", usage: "/quota leaderboard", desc: "Display the top staff members by weekly quota activity." },
+    ];
+
+    const PUBLIC_SERVERS = [
+      { id: "pub1", name: "Velno Support Hub", cat: "Community", online: 142, total: 890, invite: VELNO_CFG.SUPPORT_URL },
+      { id: "pub2", name: "BloxVerse Trading", cat: "Gaming", online: 418, total: 3120, invite: VELNO_CFG.HELP_SERVER_INVITE },
+      { id: "pub3", name: "DevCraft Studio", cat: "Development", online: 96, total: 640, invite: VELNO_CFG.SUPPORT_URL },
+      { id: "pub4", name: "Apex Esports Lounge", cat: "Gaming", online: 274, total: 1980, invite: VELNO_CFG.SUPPORT_URL },
+      { id: "pub5", name: "Skyline Hangout", cat: "Community", online: 189, total: 1450, invite: VELNO_CFG.SUPPORT_URL },
+      { id: "pub6", name: "CloudCode Lab", cat: "Development", online: 73, total: 510, invite: VELNO_CFG.SUPPORT_URL },
+    ];
+
     const MODULES = [
-      { id: "moderation", name: "Moderation", icon: "shield", tab: "moderation", desc: "Timed mutes, warnings, bans, proof attachments, and mod case history." },
-      { id: "automod", name: "Auto-Moderation", icon: "automod", tab: "automod", desc: "Anti-invite, mass-mention guard, and automated spam flood timeouts." },
-      { id: "tickets", name: "Tickets & Transcripts", icon: "ticket", tab: "tickets", desc: "Multi-panel tickets, claiming, priority selectors, and HTML transcripts." },
-      { id: "applications", name: "Staff Applications", icon: "apps", tab: "applications", desc: "Modal forms, eligibility filters, reviewer claiming, and auto-roles." },
-      { id: "management", name: "Staff Management", icon: "staff", tab: "management", desc: "Promotions, demotions, timed strikes, and staff roster updates." },
-      { id: "loa", name: "Leave of Absence", icon: "loa", tab: "management", desc: "DM wizard LOA requests with automatic role backup & restoration." },
-      { id: "quotas", name: "Staff Quotas", icon: "quota", tab: "quotas", desc: "Weekly message & moderation action targets with live leaderboards." },
-      { id: "welcome", name: "Welcome & Boosts", icon: "welcome", tab: "welcome", desc: "Custom greeting embeds, leave alerts, and server booster rewards." },
-      { id: "roles", name: "Auto-Roles & Verify", icon: "roles", tab: "welcome", desc: "Instant member join roles, button role menus, and verification gates." },
-      { id: "logs", name: "Audit Logs", icon: "logs", tab: "logs", desc: "Track deleted/edited messages, joins, leaves, and role changes." },
-      { id: "starboard", name: "Starboard", icon: "star", tab: "community", desc: "Showcase top-reacted community messages in a dedicated hall of fame." },
-      { id: "sticky", name: "Sticky Messages", icon: "sliders", tab: "community", desc: "Keep important notices pinned at the bottom of active channels." },
+      { id: "moderation", name: "Moderation", icon: "shield", desc: "Timed mutes, warnings, bans, and case logs." },
+      { id: "tickets", name: "Tickets", icon: "ticket", desc: "Multi-panel tickets and HTML transcripts." },
+      { id: "applications", name: "Applications", icon: "apps", desc: "Staff application forms and auto-roles." },
+      { id: "management", name: "Staff Management", icon: "staff", desc: "Promotions, demotions, and strikes." },
+      { id: "loa", name: "Leave of Absence", icon: "loa", desc: "DM wizard LOA requests and role restore." },
+      { id: "quotas", name: "Quotas", icon: "quota", desc: "Weekly message and mod action targets." },
     ];
 
     let currentUser = null;
     let allGuilds = [];
     let currentFilter = "all";
+    let currentCmdCat = "All";
+    let currentPubCat = "all";
+    let showAllPublic = false;
     let currentGuild = null;
     let originalCfg = {};
     let draftCfg = {};
+    let coachStep = 0;
 
     function initBranding() {
       if (VELNO_CFG.VELNO_PFP_URL) {
-        document.getElementById("nav-brand-avatar").innerHTML = '<img src="' + VELNO_CFG.VELNO_PFP_URL + '" alt="Velno" />';
+        const img = '<img src="' + VELNO_CFG.VELNO_PFP_URL + '" alt="Velno" />';
+        document.getElementById("nav-brand-avatar").innerHTML = img;
+        document.getElementById("drawer-avatar").innerHTML = img;
       }
       if (VELNO_CFG.VELNO_BANNER_URL) {
         document.getElementById("hero-banner-box").innerHTML = '<img src="' + VELNO_CFG.VELNO_BANNER_URL + '" alt="Velno Banner" />';
@@ -1055,48 +1135,169 @@ function renderHTML() {
       setTimeout(() => t.classList.remove("show"), 2600);
     }
 
+    // Drawer Controls
+    function toggleDrawer(open) {
+      document.getElementById("drawer").classList.toggle("open", open);
+      document.getElementById("drawer-backdrop").classList.toggle("open", open);
+      if (!open) document.getElementById("lang-dropdown").classList.remove("open");
+    }
+    function drawerGo(view) {
+      toggleDrawer(false);
+      navigate(view);
+    }
+
+    // Language Dropdown
+    function initLanguages() {
+      const dd = document.getElementById("lang-dropdown");
+      const saved = localStorage.getItem("velno_lang") || "EN";
+      dd.innerHTML = LANGUAGES.map(l =>
+        '<button class="lang-option ' + (l.code === saved ? "active" : "") + '" onclick="selectLang(\\'' + l.code + '\\')">' +
+          '<span>' + l.flag + '</span><span>' + l.name + '</span>' +
+        '</button>'
+      ).join("");
+      applyLang(saved);
+    }
+    function toggleLangMenu(e) {
+      e.stopPropagation();
+      document.getElementById("lang-dropdown").classList.toggle("open");
+      document.getElementById("lang-trigger").classList.toggle("open");
+    }
+    function selectLang(code) {
+      localStorage.setItem("velno_lang", code);
+      applyLang(code);
+      document.getElementById("lang-dropdown").classList.remove("open");
+      document.getElementById("lang-trigger").classList.remove("open");
+      initLanguages();
+      showToast("Language set to " + code);
+    }
+    function applyLang(code) {
+      const lang = LANGUAGES.find(l => l.code === code) || LANGUAGES[0];
+      document.getElementById("lang-current").textContent = lang.flag + " " + lang.code;
+      const dict = I18N[code] || I18N.EN;
+      document.querySelectorAll("[data-i18n]").forEach(el => {
+        const k = el.getAttribute("data-i18n");
+        if (dict[k]) el.textContent = dict[k];
+      });
+    }
+
+    // Navigation
     function navigate(viewName) {
       document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
       document.getElementById("view-" + viewName).classList.add("active");
+      document.querySelectorAll(".drawer-item").forEach(i => i.classList.toggle("active", i.getAttribute("data-nav") === viewName));
       setSaveBar(false);
       if (viewName === "servers") {
-        if (!currentUser) {
-          showLoginPrompt();
-          return;
-        }
+        if (!currentUser) { showLoginPrompt(); return; }
         loadGuilds();
       }
+      if (viewName === "commands") renderCommands();
+      if (viewName === "public") renderPublicServers();
+      if (viewName === "profile") loadProfile();
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
-
     function openServersOrLogin() {
-      if (currentUser) {
-        navigate("servers");
-      } else {
-        showLoginPrompt();
-      }
+      if (currentUser) navigate("servers");
+      else showLoginPrompt();
     }
-
     function showLoginPrompt() {
       document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
       document.getElementById("view-servers").classList.add("active");
       document.getElementById("server-grid").innerHTML =
-        '<div class="panel-box" style="grid-column:1/-1; max-width:440px; margin:24px auto; text-align:center;">' +
-          '<h3 style="margin-bottom:8px;">Sign in to manage servers</h3>' +
-          '<p class="panel-sub" style="margin-bottom:18px;">Log in with Discord to load your servers and toggle Velno modules.</p>' +
-          '<a href="/login" class="btn btn-brand">Login with Discord</a>' +
+        '<div class="empty-state">' + VELNO_ICONS.emptyServers +
+          '<h3>Sign in to manage servers</h3>' +
+          '<p>Authorize with Discord once to view your servers and toggle Velno modules.</p>' +
+          '<a href="/login" class="btn btn-brand" style="margin-top:8px;">Login with Discord</a>' +
         '</div>';
     }
 
-    function switchTab(tabId, btn) {
-      document.querySelectorAll(".dash-tab").forEach(t => t.style.display = "none");
-      document.getElementById("tab-" + tabId).style.display = "block";
-      document.querySelectorAll(".side-btn").forEach(b => b.classList.remove("active"));
-      const targetBtn = btn || document.querySelector('.side-btn[data-tab="' + tabId + '"]');
-      if (targetBtn) targetBtn.classList.add("active");
-      window.scrollTo({ top: 0, behavior: "smooth" });
+    // Help Server Verification Gate
+    async function triggerHelpGate() {
+      const modal = document.getElementById("help-modal");
+      const body = document.getElementById("help-modal-body");
+      modal.classList.add("open");
+      body.innerHTML = '<div class="spinner"></div><h3>Checking server membership...</h3><p style="color:var(--text-secondary);font-size:0.86rem;margin-top:6px;">Verifying if your Discord account is in the Velno Help server.</p>';
+
+      if (!currentUser) {
+        body.innerHTML = '<h3>Sign in required</h3><p style="color:var(--text-secondary);font-size:0.86rem;margin:8px 0 18px;">Please log in with Discord so we can verify your membership before teleporting you to the help channel.</p><div style="display:flex;gap:8px;justify-content:center;"><button class="btn btn-ghost btn-sm" onclick="closeHelpModal()">Cancel</button><a href="/login" class="btn btn-brand btn-sm">Login with Discord</a></div>';
+        return;
+      }
+
+      try {
+        const res = await fetch("/api/check-help-server");
+        const data = await res.json();
+        if (data.in_server) {
+          body.innerHTML = '<div class="spinner"></div><h3>Verified! Teleporting...</h3><p style="color:var(--text-secondary);font-size:0.86rem;margin-top:6px;">Opening the official help channel now.</p>';
+          setTimeout(() => { window.location.href = VELNO_CFG.HELP_CHANNEL_URL; }, 1100);
+        } else {
+          body.innerHTML = '<h3>Join the Help Server First</h3><p style="color:var(--text-secondary);font-size:0.86rem;margin:8px 0 18px;">You are not in the Velno Help server yet. Join first, then return here to jump straight to the support channel.</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;"><button class="btn btn-ghost btn-sm" onclick="closeHelpModal()">Close</button><a href="' + VELNO_CFG.HELP_SERVER_INVITE + '" target="_blank" rel="noopener" class="btn btn-brand btn-sm">Join Help Server</a></div>';
+        }
+      } catch {
+        body.innerHTML = '<h3>Verification Error</h3><p style="color:var(--text-secondary);font-size:0.86rem;margin:8px 0 18px;">Could not verify membership right now. You can join the help server directly.</p><div style="display:flex;gap:8px;justify-content:center;"><button class="btn btn-ghost btn-sm" onclick="closeHelpModal()">Close</button><a href="' + VELNO_CFG.HELP_SERVER_INVITE + '" target="_blank" class="btn btn-brand btn-sm">Join Help Server</a></div>';
+      }
+    }
+    function closeHelpModal() { document.getElementById("help-modal").classList.remove("open"); }
+
+    // Bot Commands Rendering
+    function filterCmds(cat, btn) {
+      currentCmdCat = cat;
+      document.querySelectorAll("#cmd-filters .filter-tab").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      renderCommands();
+    }
+    function renderCommands() {
+      const q = (document.getElementById("cmd-search")?.value || "").toLowerCase();
+      const grid = document.getElementById("cmd-grid");
+      const list = COMMANDS.filter(c => (currentCmdCat === "All" || c.cat === currentCmdCat) && (!q || c.name.toLowerCase().includes(q) || c.desc.toLowerCase().includes(q)));
+      if (!list.length) {
+        grid.innerHTML = '<div class="empty-state">' + VELNO_ICONS.emptyServers + '<h3>No matching commands</h3><p>Try searching for a different command or category.</p></div>';
+        return;
+      }
+      grid.innerHTML = list.map(c =>
+        '<div class="cmd-card">' +
+          '<div class="cmd-top"><span class="cmd-name">' + c.name + '</span><span class="cmd-cat">' + c.cat + '</span></div>' +
+          '<div class="cmd-desc">' + c.desc + '</div>' +
+          '<div class="cmd-usage">' + c.usage + '</div>' +
+        '</div>'
+      ).join("");
     }
 
+    // Public Servers Rendering
+    function filterPublic(cat, btn) {
+      currentPubCat = cat;
+      document.querySelectorAll("#view-public .filter-tab").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      renderPublicServers();
+    }
+    function toggleShowAllPublic() {
+      showAllPublic = !showAllPublic;
+      document.getElementById("show-all-btn").textContent = showAllPublic ? "Show Less" : "Show All Servers";
+      renderPublicServers();
+    }
+    function renderPublicServers() {
+      const q = (document.getElementById("public-search")?.value || "").toLowerCase();
+      const grid = document.getElementById("public-grid");
+      const filtered = PUBLIC_SERVERS.filter(s => (currentPubCat === "all" || s.cat === currentPubCat) && (!q || s.name.toLowerCase().includes(q)));
+      const list = showAllPublic ? filtered : filtered.slice(0, 3);
+      document.getElementById("show-all-wrap").style.display = filtered.length > 3 ? "block" : "none";
+
+      if (!list.length) {
+        grid.innerHTML = '<div class="empty-state">' + VELNO_ICONS.emptyServers + '<h3>No public servers found</h3><p>Try clearing your search filter or check back soon.</p></div>';
+        return;
+      }
+      grid.innerHTML = list.map(s =>
+        '<div class="server-card">' +
+          '<div class="server-banner-strip"></div>' +
+          '<div class="server-body">' +
+            '<div class="server-head-row"><div class="server-pfp">' + s.name.slice(0, 2).toUpperCase() + '</div><span class="server-badge">' + s.cat + '</span></div>' +
+            '<div style="font-weight:700;font-size:1.02rem;">' + s.name + '</div>' +
+            '<div class="server-metrics"><span class="metric-item"><span class="live-dot"></span>' + s.online + ' Online</span><span class="metric-item">' + VELNO_ICONS.users + s.total.toLocaleString() + ' Members</span></div>' +
+            '<a class="btn btn-brand btn-sm" href="' + s.invite + '" target="_blank" rel="noopener">Join Server</a>' +
+          '</div>' +
+        '</div>'
+      ).join("");
+    }
+
+    // Auth & Profile
     async function checkAuth() {
       try {
         const res = await fetch("/api/me");
@@ -1107,16 +1308,17 @@ function renderHTML() {
             ? "https://cdn.discordapp.com/avatars/" + currentUser.id + "/" + currentUser.avatar + ".png?size=64"
             : "https://cdn.discordapp.com/embed/avatars/0.png";
           document.getElementById("nav-auth-area").innerHTML =
-            '<div class="user-pill" onclick="toggleUserMenu(event)">' +
+            '<div class="user-pill" id="top-profile-pill" onclick="toggleUserMenu(event)">' +
               '<img src="' + avatarUrl + '" alt="avatar" />' +
-              '<span style="font-size:0.84rem; font-weight:600; max-width:100px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escapeHtml(currentUser.global_name) + '</span>' +
+              '<span style="font-size:0.84rem;font-weight:600;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(currentUser.global_name) + '</span>' +
               '<div class="user-dropdown" id="user-dropdown">' +
-                '<a href="#servers" onclick="navigate(\\'servers\\')">My Servers</a>' +
-                '<a href="' + VELNO_CFG.SUPPORT_URL + '" target="_blank">Support Server</a>' +
+                '<button onclick="navigate(\\'profile\\')">Profile Settings</button>' +
+                '<button onclick="navigate(\\'servers\\')">Velno Setup</button>' +
                 '<a href="/logout" class="danger">Logout</a>' +
               '</div>' +
             '</div>';
           if (window.location.hash === "#servers") navigate("servers");
+          if (!localStorage.getItem("velno_coach_done")) startCoachTour();
         }
       } catch {}
     }
@@ -1131,93 +1333,171 @@ function renderHTML() {
       if (dd) dd.classList.remove("open");
     });
 
-    function escapeHtml(str) {
-      return String(str || "").replace(/[&<>"']/g, s => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[s]));
+    // 3-Step Coach Mark Tour
+    function startCoachTour() { coachStep = 1; renderCoachStep(); }
+    function nextCoachStep() {
+      if (coachStep === 1) {
+        coachStep = 2;
+        toggleDrawer(true);
+        renderCoachStep();
+      } else if (coachStep === 2) {
+        coachStep = 3;
+        toggleDrawer(false);
+        navigate("profile");
+        renderCoachStep();
+      } else {
+        dismissCoach();
+      }
+    }
+    function dismissCoach() {
+      localStorage.setItem("velno_coach_done", "1");
+      document.getElementById("coach-bubble").classList.remove("open");
+    }
+    function renderCoachStep() {
+      const bubble = document.getElementById("coach-bubble");
+      const stepEl = document.getElementById("coach-step");
+      const titleEl = document.getElementById("coach-title");
+      const textEl = document.getElementById("coach-text");
+      const btn = document.getElementById("coach-next-btn");
+      bubble.classList.add("open");
+
+      if (coachStep === 1) {
+        stepEl.textContent = "1 of 3";
+        titleEl.textContent = "Set a Profile Password";
+        textEl.textContent = "Your Discord profile is ready. Let's add a password and passkey to protect your account settings.";
+        btn.textContent = "Next";
+        bubble.style.top = "78px"; bubble.style.right = "16px"; bubble.style.left = "auto"; bubble.style.bottom = "auto";
+      } else if (coachStep === 2) {
+        stepEl.textContent = "2 of 3";
+        titleEl.textContent = "Open Profile Settings";
+        textEl.textContent = "Tap Profile Settings inside the top-left menu anytime to customize your profile or manage security.";
+        btn.textContent = "Go There";
+        bubble.style.top = "260px"; bubble.style.left = "16px"; bubble.style.right = "auto"; bubble.style.bottom = "auto";
+      } else {
+        stepEl.textContent = "3 of 3";
+        titleEl.textContent = "Save Your Passkey";
+        textEl.textContent = "Set your password here and copy your generated passkey—you'll need it anytime you change your password.";
+        btn.textContent = "Got It";
+        bubble.style.bottom = "24px"; bubble.style.right = "20px"; bubble.style.top = "auto"; bubble.style.left = "auto";
+      }
     }
 
-    function guildIconUrl(g) {
-      return g.icon ? "https://cdn.discordapp.com/icons/" + g.id + "/" + g.icon + ".png?size=128" : null;
+    // Profile & Passkey Storage
+    function getLocalProfile() {
+      try { return JSON.parse(localStorage.getItem("velno_profile_" + (currentUser?.id || "guest")) || "{}"); } catch { return {}; }
+    }
+    function loadProfile() {
+      if (!currentUser) { showLoginPrompt(); return; }
+      const p = getLocalProfile();
+      document.getElementById("prof-id").value = currentUser.id;
+      document.getElementById("prof-name").value = p.name || currentUser.global_name || "";
+      document.getElementById("prof-bio").value = p.bio || "";
+      document.getElementById("prof-passkey-display").value = p.passkey || "";
+      document.getElementById("verify-passkey-wrap").style.display = p.hasPassword ? "block" : "none";
+    }
+    function saveProfileGeneral() {
+      if (!currentUser) return;
+      const p = getLocalProfile();
+      p.name = document.getElementById("prof-name").value.trim();
+      p.bio = document.getElementById("prof-bio").value.trim();
+      localStorage.setItem("velno_profile_" + currentUser.id, JSON.stringify(p));
+      fetch("/api/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p) }).catch(() => {});
+      showToast("Profile info saved");
+    }
+    function saveProfilePassword() {
+      if (!currentUser) return;
+      const p = getLocalProfile();
+      const newPw = document.getElementById("prof-new-pw").value;
+      if (!newPw || newPw.length < 4) { showToast("Password must be at least 4 characters"); return; }
+      if (p.hasPassword) {
+        const entered = document.getElementById("prof-verify-passkey").value.trim();
+        if (entered !== p.passkey) { showToast("Incorrect passkey. Enter your saved passkey."); return; }
+      }
+      if (!p.passkey) {
+        p.passkey = "VLN-" + Math.random().toString(36).slice(2, 6).toUpperCase() + "-" + Math.random().toString(36).slice(2, 6).toUpperCase();
+      }
+      p.hasPassword = true;
+      p.passwordSetAt = Date.now();
+      localStorage.setItem("velno_profile_" + currentUser.id, JSON.stringify(p));
+      fetch("/api/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p) }).catch(() => {});
+      document.getElementById("prof-passkey-display").value = p.passkey;
+      document.getElementById("prof-new-pw").value = "";
+      document.getElementById("prof-verify-passkey").value = "";
+      document.getElementById("verify-passkey-wrap").style.display = "block";
+      showToast("Password & Passkey saved!");
+    }
+    function copyPasskey() {
+      const val = document.getElementById("prof-passkey-display").value;
+      if (!val) { showToast("No passkey generated yet"); return; }
+      navigator.clipboard?.writeText(val);
+      showToast("Passkey copied to clipboard");
     }
 
+    // Manageable Servers Grid
+    function escapeHtml(str) { return String(str || "").replace(/[&<>"']/g, s => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[s])); }
+    function guildIconUrl(g) { return g.icon ? "https://cdn.discordapp.com/icons/" + g.id + "/" + g.icon + ".png?size=128" : null; }
     function guildIconHtml(g) {
       const url = guildIconUrl(g);
-      if (url) return '<img src="' + url + '" alt="" />';
-      const initials = (g.name || "S").split(/\\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase();
-      return escapeHtml(initials);
+      return url ? '<img src="' + url + '" alt="" />' : escapeHtml((g.name || "S").split(/\\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase());
     }
-
     function filterServers(filter, btn) {
       currentFilter = filter;
-      document.querySelectorAll(".filter-tab").forEach(t => t.classList.remove("active"));
+      document.querySelectorAll("#view-servers .filter-tab").forEach(t => t.classList.remove("active"));
       if (btn) btn.classList.add("active");
       renderServerGrid();
     }
-
     async function loadGuilds() {
       const grid = document.getElementById("server-grid");
       grid.innerHTML = '<p style="color:var(--text-muted);">Fetching your servers from Discord...</p>';
       try {
         const res = await fetch("/api/guilds");
-        if (res.status === 401) {
-          currentUser = null;
-          showLoginPrompt();
-          return;
-        }
+        if (res.status === 401) { currentUser = null; showLoginPrompt(); return; }
         const data = await res.json();
         allGuilds = data.guilds || [];
         renderServerGrid();
       } catch {
-        grid.innerHTML = '<p style="color:var(--danger);">Failed to load servers. Please tap Refresh.</p>';
+        grid.innerHTML = '<div class="empty-state">' + VELNO_ICONS.emptyServers + '<h3>Failed to load servers</h3><p>Please tap Refresh to try again.</p></div>';
       }
     }
-
     function renderServerGrid() {
       const grid = document.getElementById("server-grid");
+      const q = (document.getElementById("my-server-search")?.value || "").toLowerCase();
       const filtered = allGuilds.filter(g => {
-        if (currentFilter === "active") return g.bot_in_guild === true;
-        if (currentFilter === "invite") return g.bot_in_guild === false;
+        if (currentFilter === "active" && g.bot_in_guild !== true) return false;
+        if (currentFilter === "invite" && g.bot_in_guild !== false) return false;
+        if (q && !g.name.toLowerCase().includes(q)) return false;
         return true;
       });
-
       if (!filtered.length) {
-        grid.innerHTML = '<p style="color:var(--text-secondary);">No servers found in this filter.</p>';
+        grid.innerHTML = '<div class="empty-state">' + VELNO_ICONS.emptyServers + '<h3>No servers found</h3><p>We could not find any servers matching your filter. Try switching to All or inviting Velno.</p></div>';
         return;
       }
-
       grid.innerHTML = filtered.map(g => {
-        const iconUrl = guildIconUrl(g);
-        const bannerBg = iconUrl ? '<img src="' + iconUrl + '" alt="" />' : '';
         const inServer = g.bot_in_guild !== false;
-        const badgeHtml = inServer
-          ? '<span class="server-badge">Velno Active</span>'
-          : '<span class="server-badge setup">Not Added</span>';
-
         const onlineText = g.online_count !== null ? g.online_count.toLocaleString() + " Online" : "Online";
-        const totalText = g.member_count !== null ? g.member_count.toLocaleString() + " Members" : (g.owner ? "Server Owner" : "Manager");
-
+        const totalText = g.member_count !== null ? g.member_count.toLocaleString() + " Members" : "Manager";
         const inviteUrl = VELNO_CFG.BOT_INVITE + "&guild_id=" + g.id;
-        const actionBtn = inServer
-          ? '<button class="btn btn-brand btn-sm" onclick=\\'openGuild(' + JSON.stringify(g).replace(/'/g, "&#39;") + ')\\'>Manage Dashboard</button>'
-          : '<a class="btn btn-primary btn-sm" href="' + inviteUrl + '" target="_blank" rel="noopener">' + VELNO_ICONS.plus + ' Add Velno</a>';
-
         return '<div class="server-card">' +
-          '<div class="server-banner-strip">' + bannerBg + '</div>' +
+          '<div class="server-banner-strip">' + (guildIconUrl(g) ? '<img src="' + guildIconUrl(g) + '" alt="" />' : '') + '</div>' +
           '<div class="server-body">' +
-            '<div class="server-head-row">' +
-              '<div class="server-pfp">' + guildIconHtml(g) + '</div>' +
-              badgeHtml +
-            '</div>' +
-            '<div class="server-title">' + escapeHtml(g.name) + '</div>' +
-            '<div class="server-metrics">' +
-              '<span class="metric-item"><span class="live-dot"></span>' + onlineText + '</span>' +
-              '<span class="metric-item">' + VELNO_ICONS.users + totalText + '</span>' +
-            '</div>' +
-            '<div class="server-actions">' + actionBtn + '</div>' +
+            '<div class="server-head-row"><div class="server-pfp">' + guildIconHtml(g) + '</div><span class="server-badge ' + (inServer ? "" : "setup") + '">' + (inServer ? "Velno Active" : "Not Added") + '</span></div>' +
+            '<div style="font-weight:700;">' + escapeHtml(g.name) + '</div>' +
+            '<div class="server-metrics"><span class="metric-item"><span class="live-dot"></span>' + onlineText + '</span><span class="metric-item">' + VELNO_ICONS.users + totalText + '</span></div>' +
+            (inServer
+              ? '<button class="btn btn-brand btn-sm" onclick=\\'openGuild(' + JSON.stringify(g).replace(/'/g, "&#39;") + ')\\'>Manage Dashboard</button>'
+              : '<a class="btn btn-primary btn-sm" href="' + inviteUrl + '" target="_blank" rel="noopener">' + VELNO_ICONS.plus + ' Add Velno</a>') +
           '</div>' +
         '</div>';
       }).join("");
     }
 
+    // Per-Server Dashboard
+    function switchTab(tabId, btn) {
+      document.querySelectorAll(".dash-tab").forEach(t => t.style.display = "none");
+      document.getElementById("tab-" + tabId).style.display = "block";
+      document.querySelectorAll(".side-btn").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+    }
     async function openGuild(guild) {
       currentGuild = guild;
       document.getElementById("side-guild-icon").innerHTML = guildIconHtml(guild);
@@ -1225,100 +1505,47 @@ function renderHTML() {
       document.getElementById("side-guild-meta").textContent = guild.member_count ? guild.member_count.toLocaleString() + " members" : "ID: " + guild.id;
       navigate("dashboard");
       switchTab("overview", document.querySelector('.side-btn[data-tab="overview"]'));
-
       try {
         const res = await fetch("/api/config/" + guild.id);
         const data = await res.json();
-        originalCfg = data.config || { modules: { moderation: true, automod: true, tickets: true, applications: true, management: true, loa: true, quotas: true, welcome: true, roles: true, logs: true, starboard: false, sticky: false } };
+        originalCfg = data.config || { modules: { moderation: true, tickets: true, applications: true, management: true, loa: true, quotas: true } };
       } catch {
-        originalCfg = { modules: { moderation: true, automod: true, tickets: true, applications: true, management: true, loa: true, quotas: true, welcome: true, roles: true, logs: true, starboard: false, sticky: false } };
+        originalCfg = { modules: { moderation: true, tickets: true, applications: true, management: true, loa: true, quotas: true } };
       }
       draftCfg = JSON.parse(JSON.stringify(originalCfg));
       renderModules();
-      syncInputsFromDraft();
+      syncInputs();
       setSaveBar(false);
     }
-
     function renderModules() {
       const grid = document.getElementById("modules-grid");
-      const query = (document.getElementById("module-search")?.value || "").trim().toLowerCase();
       draftCfg.modules = draftCfg.modules || {};
-
-      const list = MODULES.filter(m => !query || m.name.toLowerCase().includes(query) || m.desc.toLowerCase().includes(query));
-      grid.innerHTML = list.map(m => {
+      grid.innerHTML = MODULES.map(m => {
         const isOn = draftCfg.modules[m.id] !== false;
-        return '<div class="module-card">' +
-          '<div class="module-head">' +
-            '<div class="module-title"><div class="svg-badge sm">' + VELNO_ICONS[m.icon] + '</div><h4>' + m.name + '</h4></div>' +
-            '<label class="switch"><input type="checkbox" ' + (isOn ? "checked" : "") + ' onchange="toggleModule(\\'' + m.id + '\\', this.checked)" /><span class="slider"></span></label>' +
-          '</div>' +
-          '<p>' + m.desc + '</p>' +
-          '<div class="module-footer">' +
-            '<span class="status-pill ' + (isOn ? "on" : "") + '" id="status-' + m.id + '">' + (isOn ? "Enabled" : "Disabled") + '</span>' +
-            '<button class="config-link" onclick="switchTab(\\'' + m.tab + '\\')">Configure &rarr;</button>' +
-          '</div>' +
-        '</div>';
+        return '<div class="module-card"><div class="module-head"><div class="module-title"><div class="svg-badge sm">' + VELNO_ICONS[m.icon] + '</div><h4>' + m.name + '</h4></div><label class="switch"><input type="checkbox" ' + (isOn ? "checked" : "") + ' onchange="draftCfg.modules[\\'' + m.id + '\\']=this.checked;setSaveBar(true);" /><span class="slider"></span></label></div><p>' + m.desc + '</p></div>';
       }).join("");
     }
-
-    function toggleModule(id, enabled) {
-      draftCfg.modules = draftCfg.modules || {};
-      draftCfg.modules[id] = enabled;
-      const tag = document.getElementById("status-" + id);
-      if (tag) {
-        tag.textContent = enabled ? "Enabled" : "Disabled";
-        tag.classList.toggle("on", enabled);
-      }
-      setSaveBar(true);
-    }
-
-    function syncInputsFromDraft() {
+    function syncInputs() {
       document.querySelectorAll("[data-cfg]").forEach(el => {
-        const key = el.getAttribute("data-cfg");
-        el.value = draftCfg[key] ?? "";
-        el.oninput = () => {
-          draftCfg[key] = el.value;
-          setSaveBar(true);
-        };
-      });
-      document.querySelectorAll("[data-bool]").forEach(el => {
-        const key = el.getAttribute("data-bool");
-        el.checked = !!draftCfg[key];
-        el.onchange = () => {
-          draftCfg[key] = el.checked;
-          setSaveBar(true);
-        };
+        const k = el.getAttribute("data-cfg");
+        el.value = draftCfg[k] ?? "";
+        el.oninput = () => { draftCfg[k] = el.value; setSaveBar(true); };
       });
     }
-
-    function setSaveBar(show) {
-      document.getElementById("save-bar").classList.toggle("visible", show);
-    }
-
-    function resetUnsaved() {
-      draftCfg = JSON.parse(JSON.stringify(originalCfg));
-      renderModules();
-      syncInputsFromDraft();
-      setSaveBar(false);
-    }
-
+    function setSaveBar(show) { document.getElementById("save-bar").classList.toggle("visible", show); }
+    function resetUnsaved() { draftCfg = JSON.parse(JSON.stringify(originalCfg)); renderModules(); syncInputs(); setSaveBar(false); }
     async function saveGuildConfig() {
       if (!currentGuild) return;
       try {
-        const res = await fetch("/api/config/" + currentGuild.id, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(draftCfg),
-        });
-        if (res.ok) {
-          originalCfg = JSON.parse(JSON.stringify(draftCfg));
-          setSaveBar(false);
-          showToast("Saved settings for " + currentGuild.name);
-        }
+        const res = await fetch("/api/config/" + currentGuild.id, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draftCfg) });
+        if (res.ok) { originalCfg = JSON.parse(JSON.stringify(draftCfg)); setSaveBar(false); showToast("Saved settings for " + currentGuild.name); }
       } catch {}
     }
 
     initBranding();
+    initLanguages();
+    renderCommands();
+    renderPublicServers();
     checkAuth();
   </script>
 </body>
