@@ -1,5 +1,5 @@
 // ============================================================================
-// VELNO DASHBOARD — CLOUDFLARE WORKER (FULL ENTERPRISE EDITION)
+// VELNO DASHBOARD — CLOUDFLARE WORKER (FULL ENTERPRISE EDITION - WEBAUTHN)
 // ============================================================================
 // Required Cloudflare Worker Environment Variables (Settings -> Variables):
 //   DISCORD_CLIENT_SECRET = your_oauth2_client_secret  (encrypt as Secret)
@@ -300,6 +300,7 @@ const ICONS = {
   globe: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`,
   terminal: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
   lock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+  fingerprint: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12C2 6.5 6.5 2 12 2a10 10 0 0 1 8 4"/><path d="M5 19.5C5.5 18 6 15 6 12c0-.7.12-1.37.34-2"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M9 6.8a6 6 0 0 1 9 5.2c0 .47 0 1.17-.02 2"/></svg>`,
   user: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
   compass: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`,
   external: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
@@ -362,7 +363,6 @@ a { color: inherit; text-decoration: none; }
   background-size: 100% 100%, 100% 100%, 42px 42px, 42px 42px;
 }
 
-/* Navbar */
 .navbar {
   position: sticky; top: 0; z-index: 70; height: 66px;
   background: rgba(6, 7, 10, 0.85);
@@ -391,7 +391,6 @@ a { color: inherit; text-decoration: none; }
 .nav-avatar img { width: 100%; height: 100%; object-fit: cover; }
 .nav-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
-/* Slide-Out Hamburger Drawer */
 .drawer-backdrop {
   position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(4px);
   z-index: 150; opacity: 0; pointer-events: none; transition: opacity 0.25s var(--ease);
@@ -422,7 +421,6 @@ a { color: inherit; text-decoration: none; }
 .drawer-item.active { background: var(--brand-soft); border-color: var(--brand-border); color: #fff; font-weight: 600; }
 .drawer-sep { height: 1px; background: var(--border); margin: 8px 4px; }
 
-/* Language Picker at Bottom of Drawer */
 .drawer-footer {
   padding: 14px 14px 16px; border-top: 1px solid var(--border);
   position: relative; background: var(--bg-card);
@@ -453,7 +451,6 @@ a { color: inherit; text-decoration: none; }
 .lang-option:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
 .lang-option.active { background: var(--brand-soft); color: #fff; font-weight: 600; }
 
-/* Buttons */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   padding: 11px 20px; border-radius: var(--radius-sm);
@@ -471,7 +468,6 @@ a { color: inherit; text-decoration: none; }
 .btn-ghost:hover { background: rgba(255,255,255,0.08); border-color: var(--border-strong); }
 .btn-sm { padding: 8px 13px; font-size: 0.82rem; border-radius: 8px; }
 
-/* Top-Right User Pill */
 .user-pill {
   position: relative; display: flex; align-items: center; gap: 8px;
   padding: 4px 12px 4px 5px; border-radius: 999px;
@@ -495,7 +491,6 @@ a { color: inherit; text-decoration: none; }
 .user-dropdown a:hover, .user-dropdown button:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
 .user-dropdown .danger:hover { color: var(--danger); background: rgba(239,68,68,0.1); }
 
-/* Views */
 .view { display: none; }
 .view.active { display: block; animation: viewFade 0.28s var(--ease); }
 @keyframes viewFade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
@@ -544,7 +539,6 @@ a { color: inherit; text-decoration: none; }
 .card h3 { font-size: 1.05rem; margin-bottom: 6px; }
 .card p { color: var(--text-secondary); font-size: 0.87rem; }
 
-/* Command Cards */
 .cmd-card {
   background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md);
   padding: 16px 18px; display: flex; flex-direction: column; gap: 8px;
@@ -555,7 +549,6 @@ a { color: inherit; text-decoration: none; }
 .cmd-desc { color: var(--text-secondary); font-size: 0.85rem; }
 .cmd-usage { font-size: 0.78rem; color: var(--text-muted); font-family: 'JetBrains Mono', monospace; }
 
-/* Filter Tabs & Search */
 .filter-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
 .filter-tab {
   padding: 7px 13px; border-radius: 8px; font-size: 0.82rem; font-weight: 600;
@@ -571,7 +564,6 @@ a { color: inherit; text-decoration: none; }
 }
 .search-box input:focus { outline: none; border-color: var(--brand); }
 
-/* Server Grid */
 .server-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; padding-bottom: 24px; }
 .server-card {
   background: var(--bg-card); border: 1px solid var(--border);
@@ -598,7 +590,6 @@ a { color: inherit; text-decoration: none; }
 .metric-item { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; }
 .metric-item svg { width: 15px; height: 15px; color: var(--text-muted); flex-shrink: 0; }
 
-/* Discord-Style Empty State */
 .empty-state {
   grid-column: 1 / -1; text-align: center; padding: 52px 24px;
   background: var(--bg-card); border: 1px dashed var(--border-strong);
@@ -608,7 +599,6 @@ a { color: inherit; text-decoration: none; }
 .empty-state h3 { font-size: 1.15rem; }
 .empty-state p { color: var(--text-secondary); font-size: 0.88rem; max-width: 400px; }
 
-/* Dashboard Layout */
 .dash-layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 66px); }
 .sidebar { background: var(--bg-surface); border-right: 1px solid var(--border); padding: 18px 12px; display: flex; flex-direction: column; gap: 6px; }
 .sidebar-guild { display: flex; align-items: center; gap: 11px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-card); border: 1px solid var(--border); margin-bottom: 6px; }
@@ -626,7 +616,6 @@ a { color: inherit; text-decoration: none; }
 .side-btn.active { background: var(--brand-soft); border-color: var(--brand-border); color: #fff; font-weight: 600; }
 .dash-main { padding: clamp(20px, 3vw, 34px) clamp(16px, 4vw, 44px) 120px; max-width: 1100px; width: 100%; }
 
-/* Modules & Switches */
 .modules-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(265px, 1fr)); gap: 14px; }
 .module-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 18px; display: flex; flex-direction: column; gap: 12px; }
 .module-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -639,7 +628,6 @@ a { color: inherit; text-decoration: none; }
 input:checked + .slider { background: var(--brand); border-color: var(--brand); }
 input:checked + .slider:before { transform: translateX(20px); background: #fff; }
 
-/* Panels & Inputs */
 .panel-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: clamp(16px, 3vw, 24px); margin-bottom: 18px; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 14px; margin-top: 12px; }
 .field label { display: block; font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px; }
@@ -650,7 +638,6 @@ input:checked + .slider:before { transform: translateX(20px); background: #fff; 
 }
 .field input:focus, .field textarea:focus { outline: none; border-color: var(--brand); }
 
-/* Help Gate Modal */
 .modal-backdrop {
   position: fixed; inset: 0; background: rgba(0,0,0,0.72); backdrop-filter: blur(5px);
   z-index: 200; display: none; align-items: center; justify-content: center; padding: 16px;
@@ -668,7 +655,6 @@ input:checked + .slider:before { transform: translateX(20px); background: #fff; 
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* 3-Step Coach Mark Tour */
 .coach-bubble {
   position: fixed; z-index: 220; width: 290px; max-width: calc(100vw - 24px);
   background: #171c2b; border: 1px solid var(--brand-border);
@@ -681,7 +667,6 @@ input:checked + .slider:before { transform: translateX(20px); background: #fff; 
 .coach-bubble p { font-size: 0.83rem; color: var(--text-secondary); margin-bottom: 14px; }
 .coach-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
-/* Save Bar & Toast */
 .save-bar {
   position: fixed; bottom: 18px; left: 50%; width: calc(100% - 28px); max-width: 560px;
   transform: translateX(-50%) translateY(calc(100% + 48px)); opacity: 0; pointer-events: none;
@@ -785,7 +770,7 @@ function renderHTML() {
   <div class="coach-bubble" id="coach-bubble">
     <div class="coach-step" id="coach-step">1 of 3</div>
     <h4 id="coach-title">Protect Your Account</h4>
-    <p id="coach-text">Set a profile password and save your passkey to keep your Velno dashboard settings secure.</p>
+    <p id="coach-text">Set a profile password and secure it with your device fingerprint, face lock, or screen PIN.</p>
     <div class="coach-actions">
       <button class="btn btn-ghost btn-sm" onclick="dismissCoach()">Skip</button>
       <button class="btn btn-brand btn-sm" id="coach-next-btn" onclick="nextCoachStep()">Next</button>
@@ -863,7 +848,7 @@ function renderHTML() {
       <div class="card"><div class="svg-badge">${ICONS.apps}</div><h3>Staff Applications &amp; Decisions</h3><p>Help with modal form questions, eligibility checks, reviewer role pings, and automatic role assignment.</p></div>
       <div class="card"><div class="svg-badge">${ICONS.staff}</div><h3>Staff Management &amp; Strikes</h3><p>Resolve issues with promotions, demotions, strike auto-expiration timers, or announcement channels.</p></div>
       <div class="card"><div class="svg-badge">${ICONS.loa}</div><h3>LOA &amp; Role Backup Errors</h3><p>Assistance when DM wizards time out or backed-up roles fail to restore after an LOA ends.</p></div>
-      <div class="card"><div class="svg-badge">${ICONS.lock}</div><h3>Dashboard Login &amp; Billing</h3><p>Report OAuth2 login issues, server sync delays, passkey resets, or feature requests directly to developers.</p></div>
+      <div class="card"><div class="svg-badge">${ICONS.lock}</div><h3>Dashboard Login &amp; Passkeys</h3><p>Report OAuth2 login issues, server sync delays, device passkey problems, or feature requests directly to developers.</p></div>
     </div>
   </section>
 
@@ -973,10 +958,10 @@ function renderHTML() {
     </div>
   </section>
 
-  <!-- 7. PROFILE SETTINGS & PASSKEY PASSWORD -->
+  <!-- 7. PROFILE SETTINGS & REAL DEVICE PASSKEY (WEBAUTHN) -->
   <section id="view-profile" class="view container" style="max-width:780px; padding-bottom:64px;">
     <div class="page-head">
-      <div><h2>Profile Settings</h2><p>Manage your Velno profile info, custom bio, password, and passkey security.</p></div>
+      <div><h2>Profile Settings</h2><p>Manage your Velno profile info, custom bio, password, and device passkey security.</p></div>
     </div>
 
     <div class="panel-box">
@@ -993,24 +978,20 @@ function renderHTML() {
     </div>
 
     <div class="panel-box" id="passkey-section">
-      <h3>Set Password &amp; Passkey</h3>
+      <h3>Set Password &amp; Device Passkey</h3>
       <p style="color:var(--text-secondary); font-size:0.84rem; margin:4px 0 12px;">
-        Your password is protected by a saved <strong>Passkey</strong>. To change your password later, you must enter your current passkey.
+        Secured with your device's <strong>fingerprint, face lock, or screen lock PIN</strong> via Google Password Manager. Changing your password later requires verifying with your device passkey.
       </p>
       <div class="form-grid">
-        <div class="field" id="verify-passkey-wrap" style="display:none;">
-          <label>Current Passkey (required to change password)</label>
-          <input id="prof-verify-passkey" placeholder="Enter your saved passkey" />
-        </div>
         <div class="field"><label>New Password</label><input type="password" id="prof-new-pw" placeholder="Enter a strong password" /></div>
         <div class="field">
-          <label>Your Passkey</label>
-          <input id="prof-passkey-display" readonly placeholder="Generated when you save" />
+          <label>Passkey Status</label>
+          <input id="prof-passkey-display" readonly placeholder="Not registered yet" />
         </div>
       </div>
       <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:14px;">
-        <button class="btn btn-brand btn-sm" onclick="saveProfilePassword()">Save Password &amp; Passkey</button>
-        <button class="btn btn-ghost btn-sm" onclick="copyPasskey()">Copy Passkey</button>
+        <button class="btn btn-brand btn-sm" onclick="saveProfilePassword()">${ICONS.fingerprint} Save Password &amp; Verify Passkey</button>
+        <button class="btn btn-ghost btn-sm" onclick="testDevicePasskey()">Verify Device Passkey</button>
       </div>
     </div>
   </section>
@@ -1069,7 +1050,6 @@ function renderHTML() {
       AR: { menu_setup: "إعداد فيلنو", menu_commands: "الأوامر", menu_help: "مساعدة", menu_public: "الخوادم العامة", menu_support: "خادم الدعم", menu_profile: "الملف الشخصي", btn_login: "تسجيل الدخول", btn_add: "إضافة إلى ديسكورد", btn_setup: "إعداد فيلنو" },
     };
 
-    // Bot Commands (Non-setup only, with /mod prefix)
     const COMMANDS = [
       { name: "/mod mute", cat: "Moderation", usage: "/mod mute @user [duration] [reason]", desc: "Temporarily mute a member with automatic unmute expiration and mod log entry." },
       { name: "/mod unmute", cat: "Moderation", usage: "/mod unmute @user [reason]", desc: "Remove an active mute immediately and notify the mod log channel." },
@@ -1135,7 +1115,6 @@ function renderHTML() {
       setTimeout(() => t.classList.remove("show"), 2600);
     }
 
-    // Drawer Controls
     function toggleDrawer(open) {
       document.getElementById("drawer").classList.toggle("open", open);
       document.getElementById("drawer-backdrop").classList.toggle("open", open);
@@ -1146,7 +1125,6 @@ function renderHTML() {
       navigate(view);
     }
 
-    // Language Dropdown
     function initLanguages() {
       const dd = document.getElementById("lang-dropdown");
       const saved = localStorage.getItem("velno_lang") || "EN";
@@ -1180,7 +1158,6 @@ function renderHTML() {
       });
     }
 
-    // Navigation
     function navigate(viewName) {
       document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
       document.getElementById("view-" + viewName).classList.add("active");
@@ -1210,7 +1187,6 @@ function renderHTML() {
         '</div>';
     }
 
-    // Help Server Verification Gate
     async function triggerHelpGate() {
       const modal = document.getElementById("help-modal");
       const body = document.getElementById("help-modal-body");
@@ -1232,12 +1208,11 @@ function renderHTML() {
           body.innerHTML = '<h3>Join the Help Server First</h3><p style="color:var(--text-secondary);font-size:0.86rem;margin:8px 0 18px;">You are not in the Velno Help server yet. Join first, then return here to jump straight to the support channel.</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;"><button class="btn btn-ghost btn-sm" onclick="closeHelpModal()">Close</button><a href="' + VELNO_CFG.HELP_SERVER_INVITE + '" target="_blank" rel="noopener" class="btn btn-brand btn-sm">Join Help Server</a></div>';
         }
       } catch {
-        body.innerHTML = '<h3>Verification Error</h3><p style="color:var(--text-secondary);font-size:0.86rem;margin:8px 0 18px;">Could not verify membership right now. You can join the help server directly.</p><div style="display:flex;gap:8px;justify-content:center;"><button class="btn btn-ghost btn-sm" onclick="closeHelpModal()">Close</button><a href="' + VELNO_CFG.HELP_SERVER_INVITE + '" target="_blank" class="btn btn-brand btn-sm">Join Help Server</a></div>';
+        body.innerHTML = '<h3>Verification Error</h3><p style="color:var(--text-secondary);font-size:0.86rem;margin:8px 0 18px;">Could not verify membership right now. You can join the help server directly.</p><div style="display:flex;gap:8px;justify-content:center;"><button class="btn btn-ghost btn-sm" onclick="closeHelpModal()">Close</button><a href="' + VELNO_CFG.HELP_SERVER_INVITE + '" target="_blank" rel="noopener" class="btn btn-brand btn-sm">Join Help Server</a></div>';
       }
     }
     function closeHelpModal() { document.getElementById("help-modal").classList.remove("open"); }
 
-    // Bot Commands Rendering
     function filterCmds(cat, btn) {
       currentCmdCat = cat;
       document.querySelectorAll("#cmd-filters .filter-tab").forEach(b => b.classList.remove("active"));
@@ -1261,7 +1236,6 @@ function renderHTML() {
       ).join("");
     }
 
-    // Public Servers Rendering
     function filterPublic(cat, btn) {
       currentPubCat = cat;
       document.querySelectorAll("#view-public .filter-tab").forEach(b => b.classList.remove("active"));
@@ -1297,7 +1271,6 @@ function renderHTML() {
       ).join("");
     }
 
-    // Auth & Profile
     async function checkAuth() {
       try {
         const res = await fetch("/api/me");
@@ -1333,7 +1306,6 @@ function renderHTML() {
       if (dd) dd.classList.remove("open");
     });
 
-    // 3-Step Coach Mark Tour
     function startCoachTour() { coachStep = 1; renderCoachStep(); }
     function nextCoachStep() {
       if (coachStep === 1) {
@@ -1364,25 +1336,37 @@ function renderHTML() {
       if (coachStep === 1) {
         stepEl.textContent = "1 of 3";
         titleEl.textContent = "Set a Profile Password";
-        textEl.textContent = "Your Discord profile is ready. Let's add a password and passkey to protect your account settings.";
+        textEl.textContent = "Your Discord profile is ready. Let's secure it with your device fingerprint, face lock, or screen PIN.";
         btn.textContent = "Next";
         bubble.style.top = "78px"; bubble.style.right = "16px"; bubble.style.left = "auto"; bubble.style.bottom = "auto";
       } else if (coachStep === 2) {
         stepEl.textContent = "2 of 3";
         titleEl.textContent = "Open Profile Settings";
-        textEl.textContent = "Tap Profile Settings inside the top-left menu anytime to customize your profile or manage security.";
+        textEl.textContent = "Tap Profile Settings inside the top-left menu anytime to customize your profile or manage passkey security.";
         btn.textContent = "Go There";
         bubble.style.top = "260px"; bubble.style.left = "16px"; bubble.style.right = "auto"; bubble.style.bottom = "auto";
       } else {
         stepEl.textContent = "3 of 3";
-        titleEl.textContent = "Save Your Passkey";
-        textEl.textContent = "Set your password here and copy your generated passkey—you'll need it anytime you change your password.";
+        titleEl.textContent = "Secure with Device Passkey";
+        textEl.textContent = "Set your password here and confirm with your phone's fingerprint, face unlock, or PIN via Google Password Manager.";
         btn.textContent = "Got It";
         bubble.style.bottom = "24px"; bubble.style.right = "20px"; bubble.style.top = "auto"; bubble.style.left = "auto";
       }
     }
 
-    // Profile & Passkey Storage
+    // ─── Real WebAuthn Passkey (Fingerprint / Face Lock / Screen PIN) ───────
+    function randomBytes(len = 32) {
+      const arr = new Uint8Array(len);
+      crypto.getRandomValues(arr);
+      return arr;
+    }
+    function bufToB64(buf) {
+      return btoa(String.fromCharCode(...new Uint8Array(buf)));
+    }
+    function b64ToBuf(b64) {
+      return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    }
+
     function getLocalProfile() {
       try { return JSON.parse(localStorage.getItem("velno_profile_" + (currentUser?.id || "guest")) || "{}"); } catch { return {}; }
     }
@@ -1392,8 +1376,7 @@ function renderHTML() {
       document.getElementById("prof-id").value = currentUser.id;
       document.getElementById("prof-name").value = p.name || currentUser.global_name || "";
       document.getElementById("prof-bio").value = p.bio || "";
-      document.getElementById("prof-passkey-display").value = p.passkey || "";
-      document.getElementById("verify-passkey-wrap").style.display = p.hasPassword ? "block" : "none";
+      document.getElementById("prof-passkey-display").value = p.hasPasskey ? "Saved in Google Password Manager" : "Not registered yet";
     }
     function saveProfileGeneral() {
       if (!currentUser) return;
@@ -1404,33 +1387,100 @@ function renderHTML() {
       fetch("/api/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p) }).catch(() => {});
       showToast("Profile info saved");
     }
-    function saveProfilePassword() {
+
+    async function registerDevicePasskey() {
+      if (!window.PublicKeyCredential) {
+        showToast("Your browser does not support WebAuthn passkeys");
+        return false;
+      }
+      try {
+        const credential = await navigator.credentials.create({
+          publicKey: {
+            challenge: randomBytes(32),
+            rp: { name: "Velno Dashboard", id: location.hostname },
+            user: {
+              id: new TextEncoder().encode(currentUser.id),
+              name: currentUser.username,
+              displayName: currentUser.global_name || currentUser.username,
+            },
+            pubKeyCredParams: [
+              { alg: -7, type: "public-key" },
+              { alg: -257, type: "public-key" },
+            ],
+            authenticatorSelection: {
+              authenticatorAttachment: "platform",
+              userVerification: "required",
+              residentKey: "preferred",
+            },
+            timeout: 60000,
+          },
+        });
+        const p = getLocalProfile();
+        p.passkeyId = bufToB64(credential.rawId);
+        p.hasPasskey = true;
+        localStorage.setItem("velno_profile_" + currentUser.id, JSON.stringify(p));
+        fetch("/api/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p) }).catch(() => {});
+        document.getElementById("prof-passkey-display").value = "Saved in Google Password Manager";
+        showToast("Device passkey created!");
+        return true;
+      } catch {
+        showToast("Passkey cancelled or not available");
+        return false;
+      }
+    }
+
+    async function verifyDevicePasskey() {
+      const p = getLocalProfile();
+      if (!p.passkeyId) return true;
+      try {
+        await navigator.credentials.get({
+          publicKey: {
+            challenge: randomBytes(32),
+            allowCredentials: [
+              { id: b64ToBuf(p.passkeyId), type: "public-key", transports: ["internal"] },
+            ],
+            userVerification: "required",
+            timeout: 60000,
+          },
+        });
+        return true;
+      } catch {
+        showToast("Fingerprint / PIN verification failed");
+        return false;
+      }
+    }
+
+    async function testDevicePasskey() {
+      if (!currentUser) return;
+      const p = getLocalProfile();
+      if (!p.hasPasskey) {
+        await registerDevicePasskey();
+      } else {
+        const ok = await verifyDevicePasskey();
+        if (ok) showToast("Device passkey verified!");
+      }
+    }
+
+    async function saveProfilePassword() {
       if (!currentUser) return;
       const p = getLocalProfile();
       const newPw = document.getElementById("prof-new-pw").value;
       if (!newPw || newPw.length < 4) { showToast("Password must be at least 4 characters"); return; }
-      if (p.hasPassword) {
-        const entered = document.getElementById("prof-verify-passkey").value.trim();
-        if (entered !== p.passkey) { showToast("Incorrect passkey. Enter your saved passkey."); return; }
+
+      if (p.hasPasskey) {
+        const verified = await verifyDevicePasskey();
+        if (!verified) return;
+      } else {
+        const created = await registerDevicePasskey();
+        if (!created) return;
       }
-      if (!p.passkey) {
-        p.passkey = "VLN-" + Math.random().toString(36).slice(2, 6).toUpperCase() + "-" + Math.random().toString(36).slice(2, 6).toUpperCase();
-      }
+
       p.hasPassword = true;
       p.passwordSetAt = Date.now();
       localStorage.setItem("velno_profile_" + currentUser.id, JSON.stringify(p));
       fetch("/api/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p) }).catch(() => {});
-      document.getElementById("prof-passkey-display").value = p.passkey;
       document.getElementById("prof-new-pw").value = "";
-      document.getElementById("prof-verify-passkey").value = "";
-      document.getElementById("verify-passkey-wrap").style.display = "block";
-      showToast("Password & Passkey saved!");
-    }
-    function copyPasskey() {
-      const val = document.getElementById("prof-passkey-display").value;
-      if (!val) { showToast("No passkey generated yet"); return; }
-      navigator.clipboard?.writeText(val);
-      showToast("Passkey copied to clipboard");
+      showToast("Password updated & secured with passkey!");
     }
 
     // Manageable Servers Grid
@@ -1491,7 +1541,6 @@ function renderHTML() {
       }).join("");
     }
 
-    // Per-Server Dashboard
     function switchTab(tabId, btn) {
       document.querySelectorAll(".dash-tab").forEach(t => t.style.display = "none");
       document.getElementById("tab-" + tabId).style.display = "block";
