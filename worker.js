@@ -1,5 +1,5 @@
 // ============================================================================
-// VELNO DASHBOARD — CLOUDFLARE WORKER (ENTERPRISE EDITION)
+// VELNO DASHBOARD — CLOUDFLARE WORKER (ENTERPRISE EDITION - FIXED)
 // ============================================================================
 // Required Cloudflare Worker Environment Variables (Settings -> Variables):
 //   DISCORD_CLIENT_SECRET = your_oauth2_client_secret  (encrypt as Secret)
@@ -46,7 +46,7 @@ async function signData(data, secret) {
 async function createSessionCookie(payload, secret) {
   const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
   const sig = await signData(b64, secret);
-  return `velno_session=${encodeURIComponent(b64 + "." + sig)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800`;
+  return `velno_session=${b64}.${sig}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800`;
 }
 
 async function readSession(request, secret) {
@@ -145,7 +145,6 @@ export default {
       return jsonResponse({ authenticated: !!session, user: session ? session.user : null });
     }
 
-    // Fetch Manageable Guilds + Online Presence & Total Member Counts + Bot Presence
     if (url.pathname === "/api/guilds") {
       const session = await readSession(request, secret);
       if (!session) return jsonResponse({ error: "Unauthorized" }, 401);
@@ -212,7 +211,7 @@ export default {
 };
 
 // ============================================================================
-// CUSTOM VECTOR SVG ICON LIBRARY (Zero Unicode Emojis Anywhere)
+// CUSTOM VECTOR SVG ICON LIBRARY (Zero Unicode Emojis)
 // ============================================================================
 const ICONS = {
   users: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
@@ -230,7 +229,6 @@ const ICONS = {
   sliders: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
   grid: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>`,
   search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
-  terminal: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
   back: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>`,
   plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
   check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
@@ -282,7 +280,6 @@ h1, h2, h3, h4 { font-family: 'Plus Jakarta Sans', sans-serif; letter-spacing: -
 code, .mono { font-family: 'JetBrains Mono', monospace; }
 a { color: inherit; text-decoration: none; }
 
-/* Subtle Grid & Radial Glow Background */
 .bg-mesh {
   position: fixed; inset: 0; z-index: -1; pointer-events: none;
   background-image:
@@ -293,7 +290,6 @@ a { color: inherit; text-decoration: none; }
   background-size: 100% 100%, 100% 100%, 42px 42px, 42px 42px;
 }
 
-/* Navbar */
 .navbar {
   position: sticky; top: 0; z-index: 60; height: 66px;
   background: rgba(6, 7, 10, 0.82);
@@ -315,7 +311,6 @@ a { color: inherit; text-decoration: none; }
 .nav-links a:hover, .nav-links button:hover { color: var(--text-primary); }
 .nav-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
-/* Buttons */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   padding: 11px 20px; border-radius: var(--radius-sm);
@@ -333,7 +328,6 @@ a { color: inherit; text-decoration: none; }
 .btn-ghost:hover { background: rgba(255,255,255,0.08); border-color: var(--border-strong); }
 .btn-sm { padding: 8px 13px; font-size: 0.82rem; border-radius: 8px; }
 
-/* User Profile Pill */
 .user-pill {
   position: relative; display: flex; align-items: center; gap: 9px;
   padding: 4px 12px 4px 5px; border-radius: 999px;
@@ -357,13 +351,11 @@ a { color: inherit; text-decoration: none; }
 .user-dropdown a:hover, .user-dropdown button:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
 .user-dropdown .danger:hover { color: var(--danger); background: rgba(239,68,68,0.1); }
 
-/* Views */
 .view { display: none; }
 .view.active { display: block; animation: viewFade 0.32s var(--ease); }
 @keyframes viewFade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes popIn { from { opacity: 0; transform: translateY(-4px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
 
-/* Container & Hero */
 .container { width: 100%; max-width: 1180px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 32px); }
 .hero { padding: clamp(32px, 6vw, 64px) 0 44px; text-align: center; }
 .hero-banner {
@@ -384,7 +376,6 @@ a { color: inherit; text-decoration: none; }
 .hero p { max-width: 630px; margin: 0 auto 28px; color: var(--text-secondary); font-size: clamp(0.95rem, 2.3vw, 1.08rem); }
 .hero-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 
-/* Stats Strip (Appy / Dyno Style) */
 .stats-strip {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px;
   margin: 40px auto 12px; max-width: 920px;
@@ -396,7 +387,6 @@ a { color: inherit; text-decoration: none; }
 .stat-box strong { display: block; font-size: 1.45rem; font-weight: 800; color: #fff; font-family: 'Plus Jakarta Sans', sans-serif; }
 .stat-box span { font-size: 0.8rem; color: var(--text-secondary); }
 
-/* Features & Commands Sections */
 .section { padding: clamp(38px, 6vw, 68px) 0; }
 .section-head { text-align: center; margin-bottom: 36px; }
 .section-head h2 { font-size: clamp(1.6rem, 4vw, 2.15rem); margin-bottom: 8px; }
@@ -419,7 +409,6 @@ a { color: inherit; text-decoration: none; }
 .feature-card h3 { font-size: 1.08rem; margin-bottom: 6px; }
 .feature-card p { color: var(--text-secondary); font-size: 0.88rem; }
 
-/* Commands Reference Grid */
 .cmd-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
 .cmd-item {
   background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm);
@@ -428,9 +417,6 @@ a { color: inherit; text-decoration: none; }
 .cmd-item code { color: #a5b4fc; font-weight: 600; font-size: 0.86rem; }
 .cmd-item span { color: var(--text-secondary); font-size: 0.82rem; }
 
-/* ============================================================================
-   SERVER SELECTOR (PFP + Green Online Dot + Player SVG Total Members + Filter)
-   ============================================================================ */
 .servers-topbar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 14px; margin: 28px 0 20px;
@@ -473,7 +459,6 @@ a { color: inherit; text-decoration: none; }
 }
 .server-title { font-size: 1.04rem; font-weight: 700; word-break: break-word; }
 
-/* Exact Requested Online Green Ball + Player SVG Total Members Row */
 .server-metrics {
   display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
   font-size: 0.82rem; color: var(--text-secondary);
@@ -485,9 +470,6 @@ a { color: inherit; text-decoration: none; }
 .server-actions { margin-top: auto; display: flex; gap: 8px; }
 .server-actions .btn { flex: 1; }
 
-/* ============================================================================
-   DYNO / APPY / TICKETY SERVER CONTROL DASHBOARD
-   ============================================================================ */
 .dash-layout { display: grid; grid-template-columns: 270px 1fr; min-height: calc(100vh - 66px); }
 .sidebar {
   background: var(--bg-surface); border-right: 1px solid var(--border);
@@ -521,9 +503,7 @@ a { color: inherit; text-decoration: none; }
 .dash-header-bar h2 { font-size: clamp(1.35rem, 3vw, 1.72rem); margin-bottom: 3px; }
 .dash-header-bar p { color: var(--text-secondary); font-size: 0.89rem; }
 
-.search-box {
-  position: relative; width: 100%; max-width: 280px;
-}
+.search-box { position: relative; width: 100%; max-width: 280px; }
 .search-box svg {
   position: absolute; left: 12px; top: 50%; transform: translateY(-50%);
   width: 16px; height: 16px; color: var(--text-muted); pointer-events: none;
@@ -535,7 +515,6 @@ a { color: inherit; text-decoration: none; }
 }
 .search-box input:focus { outline: none; border-color: var(--brand); }
 
-/* Module Cards Grid */
 .modules-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(275px, 1fr)); gap: 14px; }
 .module-card {
   background: var(--bg-card); border: 1px solid var(--border);
@@ -556,7 +535,6 @@ a { color: inherit; text-decoration: none; }
 .config-link { font-size: 0.78rem; font-weight: 600; color: #a5b4fc; background: none; border: none; cursor: pointer; }
 .config-link:hover { text-decoration: underline; }
 
-/* Toggle Switch */
 .switch { position: relative; display: inline-block; width: 46px; height: 26px; flex-shrink: 0; }
 .switch input { opacity: 0; width: 0; height: 0; }
 .slider {
@@ -570,7 +548,6 @@ a { color: inherit; text-decoration: none; }
 input:checked + .slider { background: var(--brand); border-color: var(--brand); box-shadow: 0 0 12px rgba(88,101,242,0.45); }
 input:checked + .slider:before { transform: translateX(20px); background: #ffffff; }
 
-/* Panels & Forms */
 .panel-box {
   background: var(--bg-card); border: 1px solid var(--border);
   border-radius: var(--radius-md); padding: clamp(16px, 3vw, 24px); margin-bottom: 18px;
@@ -595,7 +572,6 @@ input:checked + .slider:before { transform: translateX(20px); background: #fffff
 .toggle-row strong { display: block; font-size: 0.9rem; }
 .toggle-row span { font-size: 0.8rem; color: var(--text-secondary); }
 
-/* Floating Unsaved Changes Bar (Completely hidden until dirty) */
 .save-bar {
   position: fixed; bottom: 18px; left: 50%;
   width: calc(100% - 28px); max-width: 560px;
@@ -610,7 +586,6 @@ input:checked + .slider:before { transform: translateX(20px); background: #fffff
 }
 .save-bar.visible { transform: translateX(-50%) translateY(0); opacity: 1; pointer-events: auto; }
 
-/* Toast Notification */
 .toast {
   position: fixed; top: 80px; right: 20px; z-index: 140;
   background: #141824; border: 1px solid rgba(34, 197, 94, 0.4); color: #dcfce7;
@@ -657,10 +632,8 @@ function renderHTML() {
 <body>
   <div class="bg-mesh"></div>
 
-  <!-- Toast -->
   <div class="toast" id="toast">${ICONS.check} <span id="toast-text">Settings saved</span></div>
 
-  <!-- Top Navbar -->
   <nav class="navbar">
     <div class="nav-brand" onclick="navigate('landing')">
       <div class="nav-avatar" id="nav-brand-avatar">V</div>
@@ -677,9 +650,7 @@ function renderHTML() {
     </div>
   </nav>
 
-  <!-- ======================================================================
-       1. LANDING PAGE VIEW
-       ====================================================================== -->
+  <!-- 1. LANDING PAGE VIEW -->
   <main id="view-landing" class="view active">
     <section class="hero container">
       <div class="hero-banner" id="hero-banner-box"></div>
@@ -755,7 +726,7 @@ function renderHTML() {
         <p>Clean, fast slash commands synced directly with your web dashboard configuration.</p>
       </div>
       <div class="cmd-list">
-        <div class="cmd-item"><code>/warn &middot; /mute &middot; /ban &middot; /unmute</code><span>Full moderation suite with reason, duration, and attachment proof logging.</span></div>
+        <div class="cmd-item"><code>/mod mute &middot; /mod warn &middot; /mod ban &middot; /mod unmute</code><span>Full moderation suite with reason, duration, and attachment proof logging.</span></div>
         <div class="cmd-item"><code>/ticket panel &middot; /ticket close</code><span>Deploy multi-category ticket panels and export clean HTML transcripts.</span></div>
         <div class="cmd-item"><code>/apply &middot; /application review</code><span>Launch staff application modals and manage accept/deny decisions.</span></div>
         <div class="cmd-item"><code>/promote &middot; /demote &middot; /strike</code><span>Manage staff ranks, issue timed strikes, and post roster updates.</span></div>
@@ -771,9 +742,7 @@ function renderHTML() {
     </footer>
   </main>
 
-  <!-- ======================================================================
-       2. SERVER SELECTOR VIEW (PFP + Green Online Dot + User Icon Total Members)
-       ====================================================================== -->
+  <!-- 2. SERVER SELECTOR VIEW -->
   <section id="view-servers" class="view container">
     <div class="servers-topbar">
       <div>
@@ -795,9 +764,7 @@ function renderHTML() {
     </div>
   </section>
 
-  <!-- ======================================================================
-       3. PER-SERVER CONTROL DASHBOARD (Dyno / Appy / Tickety Style)
-       ====================================================================== -->
+  <!-- 3. PER-SERVER CONTROL DASHBOARD -->
   <section id="view-dashboard" class="view">
     <div class="dash-layout">
       <aside class="sidebar">
@@ -834,7 +801,6 @@ function renderHTML() {
       </aside>
 
       <div class="dash-main">
-        <!-- TAB: ALL MODULES OVERVIEW -->
         <div id="tab-overview" class="dash-tab">
           <div class="dash-header-bar">
             <div>
@@ -849,7 +815,6 @@ function renderHTML() {
           <div class="modules-grid" id="modules-grid"></div>
         </div>
 
-        <!-- TAB: GENERAL & EMBED THEME -->
         <div id="tab-general" class="dash-tab" style="display:none;">
           <div class="dash-header-bar">
             <div><h2>General &amp; Bot Appearance</h2><p>Customize Velno's embed accent color, timezone, and command behavior.</p></div>
@@ -866,7 +831,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- TAB: MODERATION -->
         <div id="tab-moderation" class="dash-tab" style="display:none;">
           <div class="dash-header-bar">
             <div><h2>Moderation &amp; Hierarchy</h2><p>Configure mod logs, mute roles, DM notifications, and staff permission tiers.</p></div>
@@ -896,7 +860,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- TAB: AUTO-MOD -->
         <div id="tab-automod" class="dash-tab" style="display:none;">
           <div class="dash-header-bar">
             <div><h2>Auto-Moderation &amp; Anti-Spam</h2><p>Automatically block Discord invites, mass mentions, and spam floods.</p></div>
@@ -922,7 +885,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- TAB: AUDIT LOGS -->
         <div id="tab-logs" class="dash-tab" style="display:none;">
           <div class="dash-header-bar">
             <div><h2>Server &amp; Dashboard Audit Logs</h2><p>Route message edits, deletions, voice activity, and member updates to log channels.</p></div>
@@ -937,7 +899,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- TAB: STAFF MANAGEMENT & LOA -->
         <div id="tab-management" class="dash-tab" style="display:none;">
           <div class="dash-header-bar">
             <div><h2>Staff Management &amp; LOA</h2><p>Manage staff promotions, strike expiration, and Leave of Absence workflows.</p></div>
@@ -961,7 +922,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- TAB: QUOTAS -->
         <div id="tab-quotas" class="dash-tab" style="display:none;">
           <div class="dash-header-bar">
             <div><h2>Staff Quotas</h2><p>Set weekly activity targets and automated leaderboard reporting.</p></div>
@@ -976,7 +936,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- TAB: TICKETS -->
         <div id="tab-tickets" class="dash-tab" style="display:none;">
           <div class="dash-header-bar">
             <div><h2>Tickets &amp; HTML Transcripts</h2><p>Configure ticket categories, staff claiming, auto-close timers, and transcript logs.</p></div>
@@ -993,7 +952,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- TAB: APPLICATIONS -->
         <div id="tab-applications" class="dash-tab" style="display:none;">
           <div class="dash-header-bar">
             <div><h2>Staff Applications</h2><p>Control applicant requirements, review channels, and automated acceptance roles.</p></div>
@@ -1009,7 +967,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- TAB: WELCOME & ROLES -->
         <div id="tab-welcome" class="dash-tab" style="display:none;">
           <div class="dash-header-bar">
             <div><h2>Welcome, Goodbye &amp; Auto-Roles</h2><p>Greet new members, reward server boosters, and configure verification gates.</p></div>
@@ -1030,7 +987,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- TAB: STARBOARD & STICKY -->
         <div id="tab-community" class="dash-tab" style="display:none;">
           <div class="dash-header-bar">
             <div><h2>Starboard &amp; Sticky Messages</h2><p>Highlight top community posts and keep pinned info at the bottom of active channels.</p></div>
@@ -1104,15 +1060,32 @@ function renderHTML() {
       document.getElementById("view-" + viewName).classList.add("active");
       setSaveBar(false);
       if (viewName === "servers") {
-        if (!currentUser) { window.location.href = "/login"; return; }
+        if (!currentUser) {
+          showLoginPrompt();
+          return;
+        }
         loadGuilds();
       }
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
     function openServersOrLogin() {
-      if (currentUser) navigate("servers");
-      else window.location.href = "/login";
+      if (currentUser) {
+        navigate("servers");
+      } else {
+        showLoginPrompt();
+      }
+    }
+
+    function showLoginPrompt() {
+      document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+      document.getElementById("view-servers").classList.add("active");
+      document.getElementById("server-grid").innerHTML =
+        '<div class="panel-box" style="grid-column:1/-1; max-width:440px; margin:24px auto; text-align:center;">' +
+          '<h3 style="margin-bottom:8px;">Sign in to manage servers</h3>' +
+          '<p class="panel-sub" style="margin-bottom:18px;">Log in with Discord to load your servers and toggle Velno modules.</p>' +
+          '<a href="/login" class="btn btn-brand">Login with Discord</a>' +
+        '</div>';
     }
 
     function switchTab(tabId, btn) {
@@ -1185,7 +1158,11 @@ function renderHTML() {
       grid.innerHTML = '<p style="color:var(--text-muted);">Fetching your servers from Discord...</p>';
       try {
         const res = await fetch("/api/guilds");
-        if (res.status === 401) { window.location.href = "/login"; return; }
+        if (res.status === 401) {
+          currentUser = null;
+          showLoginPrompt();
+          return;
+        }
         const data = await res.json();
         allGuilds = data.guilds || [];
         renderServerGrid();
