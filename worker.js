@@ -1,5 +1,5 @@
 // ============================================================================
-// VELNO DASHBOARD — CLOUDFLARE WORKER (ROLE/CHANNEL PICKERS + I18N + WEBAUTHN)
+// VELNO DASHBOARD — CLOUDFLARE WORKER (FULL EDITION)
 // ============================================================================
 // Required Cloudflare Worker Environment Variables (Settings -> Variables):
 //   DISCORD_CLIENT_SECRET = your_oauth2_client_secret  (encrypt as Secret)
@@ -235,7 +235,6 @@ export default {
           owner: !!g.owner,
           online_count: typeof g.approximate_presence_count === "number" ? g.approximate_presence_count : null,
           member_count: typeof g.approximate_member_count === "number" ? g.approximate_member_count : null,
-          // If DISCORD_BOT_TOKEN is missing or failed, default to true so user isn't locked out
           bot_in_guild: botCheckOk ? botGuildIds.has(String(g.id)) : true,
         }))
         .sort((a, b) => Number(b.bot_in_guild) - Number(a.bot_in_guild) || (b.member_count || 0) - (a.member_count || 0));
@@ -247,7 +246,7 @@ export default {
       });
     }
 
-    // 7. NEW: Fetch Real Channels & Roles for a Server (for scrollable dropdowns)
+    // 7. Fetch Real Channels & Roles for a Server (scrollable dropdowns)
     const resourcesMatch = url.pathname.match(/^\/api\/guild\/(\d+)\/resources$/);
     if (resourcesMatch) {
       const session = await readSession(request, secret);
@@ -273,7 +272,6 @@ export default {
         const rawChannels = chRes.ok ? await chRes.json() : [];
         const rawRoles = roleRes.ok ? await roleRes.json() : [];
 
-        // Channel types: 0=text, 2=voice, 4=category, 5=announcement, 15=forum
         const channels = Array.isArray(rawChannels)
           ? rawChannels
               .filter((c) => [0, 4, 5, 15].includes(c.type))
@@ -343,7 +341,7 @@ export default {
 };
 
 // ============================================================================
-// CUSTOM VECTOR SVG ICON LIBRARY
+// CUSTOM VECTOR SVG ICON LIBRARY (Zero Unicode Emojis)
 // ============================================================================
 const ICONS = {
   menu: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>`,
@@ -403,8 +401,9 @@ const CSS = `
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-html { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; width: 100%; }
 body {
+  width: 100%;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   background-color: var(--bg-base); color: var(--text-primary);
   line-height: 1.6; min-height: 100vh; display: flex; flex-direction: column;
@@ -425,7 +424,7 @@ a { color: inherit; text-decoration: none; }
 }
 
 .navbar {
-  position: sticky; top: 0; z-index: 70; height: 66px;
+  position: sticky; top: 0; z-index: 70; height: 66px; width: 100%;
   background: rgba(6, 7, 10, 0.85); backdrop-filter: blur(18px);
   border-bottom: 1px solid var(--border);
   display: flex; align-items: center; justify-content: space-between;
@@ -546,10 +545,10 @@ a { color: inherit; text-decoration: none; }
 }
 .user-dropdown a:hover, .user-dropdown button:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
 
-.view { display: none; flex: 1; }
+.view { display: none; flex: 1; width: 100%; }
 .view.active { display: block; }
 .container { width: 100%; max-width: 1180px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 32px); }
-.hero { padding: clamp(32px, 6vw, 60px) 0 40px; text-align: center; }
+.hero { padding: clamp(32px, 6vw, 60px) 0 36px; text-align: center; }
 .hero-banner {
   width: 100%; max-width: 860px; height: clamp(135px, 26vw, 215px); margin: 0 auto 24px;
   border-radius: var(--radius-lg); border: 1px solid var(--border-strong); overflow: hidden; box-shadow: var(--shadow-lg);
@@ -564,10 +563,26 @@ a { color: inherit; text-decoration: none; }
 .hero p { max-width: 620px; margin: 0 auto 26px; color: var(--text-secondary); }
 .hero-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 
+.stats-strip {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px; margin: 38px auto 0; max-width: 920px;
+}
+.stat-box {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius-md); padding: 18px 14px; text-align: center;
+}
+.stat-box strong { display: block; font-size: 1.3rem; color: #fff; font-family: 'Plus Jakarta Sans', sans-serif; }
+.stat-box span { font-size: 0.8rem; color: var(--text-secondary); }
+
 .section { padding: clamp(32px, 5vw, 56px) 0; }
+.section-head { text-align: center; margin-bottom: 32px; }
+.section-head h2 { font-size: clamp(1.5rem, 4vw, 2.05rem); margin-bottom: 8px; }
+.section-head p { color: var(--text-secondary); font-size: 0.94rem; max-width: 560px; margin: 0 auto; }
+
 .page-head { margin: 28px 0 22px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
 .features-grid, .help-grid, .cmd-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(265px, 1fr)); gap: 15px; }
 .card, .panel-box, .doc-section { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 20px; margin-bottom: 16px; }
+.features-grid .card { margin-bottom: 0; }
 .svg-badge { width: 42px; height: 42px; border-radius: 11px; background: var(--brand-soft); border: 1px solid var(--brand-border); color: #a5b4fc; display: grid; place-items: center; margin-bottom: 14px; }
 .svg-badge svg { width: 20px; height: 20px; }
 .svg-badge.sm { width: 34px; height: 34px; border-radius: 9px; margin-bottom: 0; }
@@ -610,7 +625,7 @@ a { color: inherit; text-decoration: none; }
 .empty-state { grid-column: 1 / -1; text-align: center; padding: 52px 24px; background: var(--bg-card); border: 1px dashed var(--border-strong); border-radius: var(--radius-lg); display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .empty-state svg { width: 118px; }
 
-.dash-layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 66px); }
+.dash-layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 66px); width: 100%; }
 .sidebar { background: var(--bg-surface); border-right: 1px solid var(--border); padding: 18px 12px; display: flex; flex-direction: column; gap: 6px; }
 .sidebar-guild { display: flex; align-items: center; gap: 11px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-card); border: 1px solid var(--border); margin-bottom: 6px; }
 .sidebar-guild .server-pfp { width: 38px; height: 38px; border-radius: 10px; border-width: 1px; font-size: 0.9rem; }
@@ -662,13 +677,36 @@ input:checked + .slider:before { transform: translateX(20px); background: #fff; 
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 
-.site-footer { border-top: 1px solid var(--border); background: rgba(12,14,20,0.72); padding: 40px 0 28px; margin-top: auto; }
-.footer-grid { display: grid; grid-template-columns: repeat(2, minmax(140px, 240px)); gap: 36px; margin-bottom: 28px; }
+/* FULL-WIDTH FOOTER FIX */
+.site-footer {
+  width: 100%;
+  border-top: 1px solid var(--border);
+  background: rgba(12, 14, 20, 0.85);
+  padding: 40px 0 28px;
+  margin-top: auto;
+}
+.footer-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(130px, 240px));
+  gap: 36px;
+  width: 100%;
+  margin-bottom: 28px;
+}
 .footer-col h4 { font-size: 0.82rem; font-weight: 800; letter-spacing: 0.09em; text-transform: uppercase; margin-bottom: 14px; }
 .footer-col ul { list-style: none; display: flex; flex-direction: column; gap: 9px; }
 .footer-link { background: none; border: none; padding: 0; color: var(--text-secondary); font-family: inherit; font-size: 0.9rem; cursor: pointer; text-align: left; }
 .footer-link:hover { color: #fff; }
-.footer-bottom { border-top: 1px solid var(--border); padding-top: 18px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; color: var(--text-muted); font-size: 0.82rem; }
+.footer-bottom {
+  width: 100%;
+  border-top: 1px solid var(--border);
+  padding-top: 18px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
 
 @media (max-width: 840px) {
   .dash-layout { grid-template-columns: 1fr; }
@@ -754,7 +792,7 @@ function renderHTML() {
     </div>
   </div>
 
-  <!-- 1. LANDING VIEW -->
+  <!-- 1. LANDING VIEW (RESTORED FULL HOME PAGE) -->
   <main id="view-landing" class="view active">
     <section class="hero container">
       <div class="hero-banner" id="hero-banner-box"></div>
@@ -765,6 +803,64 @@ function renderHTML() {
         <a href="${CONFIG.BOT_INVITE}" target="_blank" rel="noopener" class="btn btn-primary">${ICONS.plus} <span data-i18n="btn_add">Add to Discord</span></a>
         <button class="btn btn-brand" onclick="openServersOrLogin()">${ICONS.grid} <span data-i18n="btn_setup">Velno Setup</span></button>
         <button class="btn btn-ghost" onclick="navigate('commands')">${ICONS.terminal} <span data-i18n="menu_commands">Bot Commands</span></button>
+      </div>
+
+      <div class="stats-strip">
+        <div class="stat-box"><strong>6+ Core Suites</strong><span>Modular per-server toggles</span></div>
+        <div class="stat-box"><strong>Edge Fast</strong><span>Cloudflare Workers dashboard</span></div>
+        <div class="stat-box"><strong>Zero Manual IDs</strong><span>Live role &amp; channel pickers</span></div>
+        <div class="stat-box"><strong>Passkey Ready</strong><span>WebAuthn device security</span></div>
+      </div>
+    </section>
+
+    <section class="section container" id="features">
+      <div class="section-head">
+        <h2>Everything your server needs</h2>
+        <p>Built with custom vector icons, structured embeds, fast slash commands, and per-server isolation.</p>
+      </div>
+      <div class="features-grid">
+        <div class="card">
+          <div class="svg-badge">${ICONS.shield}</div>
+          <h3>Moderation Suite</h3>
+          <p>Timed mutes, warnings, bans, unmutes, attachment proofs, and automatic expiration logs powered by <code>/mod</code> commands.</p>
+        </div>
+        <div class="card">
+          <div class="svg-badge">${ICONS.ticket}</div>
+          <h3>Tickets &amp; Transcripts</h3>
+          <p>Multi-panel dropdowns, priority selectors, staff claiming, ticket transfers, and clean HTML transcripts saved per server.</p>
+        </div>
+        <div class="card">
+          <div class="svg-badge">${ICONS.apps}</div>
+          <h3>Staff Applications</h3>
+          <p>Interactive modal forms, eligibility requirements, reviewer claiming, custom decision DMs, and auto-roles on approval.</p>
+        </div>
+        <div class="card">
+          <div class="svg-badge">${ICONS.staff}</div>
+          <h3>Staff Management</h3>
+          <p>Promote, demote, warn, and issue severity-based staff strikes with automatic expiration tracking and announcement embeds.</p>
+        </div>
+        <div class="card">
+          <div class="svg-badge">${ICONS.loa}</div>
+          <h3>Leave of Absence (LOA)</h3>
+          <p>Guided DM wizard requests, one-click approve/deny buttons, automatic role backup &amp; restore, and active LOA rosters.</p>
+        </div>
+        <div class="card">
+          <div class="svg-badge">${ICONS.quota}</div>
+          <h3>Quota Tracking</h3>
+          <p>Automated weekly message and moderation action quotas per staff role with live leaderboards and progress checks.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section container" style="padding-top:12px;">
+      <div class="section-head">
+        <h2>Core Slash Commands</h2>
+        <p>Fast slash commands synced directly with your server dashboard.</p>
+      </div>
+      <div class="cmd-grid">
+        <div class="cmd-card"><div class="cmd-top"><span class="cmd-name">/mod mute · /mod warn · /mod ban</span><span class="cmd-cat">Moderation</span></div><div class="cmd-desc">Full moderation suite with reason, duration, and attachment proof logging.</div></div>
+        <div class="cmd-card"><div class="cmd-top"><span class="cmd-name">/ticket close · /ticket claim</span><span class="cmd-cat">Tickets</span></div><div class="cmd-desc">Claim active tickets, manage support threads, and export HTML transcripts.</div></div>
+        <div class="cmd-card"><div class="cmd-top"><span class="cmd-name">/apply · /promote · /strike</span><span class="cmd-cat">Staff</span></div><div class="cmd-desc">Run staff applications, rank changes, and timed strikes cleanly.</div></div>
       </div>
     </section>
   </main>
@@ -790,7 +886,7 @@ function renderHTML() {
   <!-- 3. HELP CENTER VIEW -->
   <section id="view-help" class="view container">
     <div class="page-head">
-      <div><h2 data-i18n="help_title">Help & Support Center</h2><p>Everything you can get assistance with from the Velno team.</p></div>
+      <div><h2 data-i18n="help_title">Help &amp; Support Center</h2><p>Everything you can get assistance with from the Velno team.</p></div>
       <button class="btn btn-brand" onclick="triggerHelpGate()">${ICONS.help} Get Help Now</button>
     </div>
     <div class="panel-box"><p style="color:var(--text-secondary);font-size:0.88rem;">Clicking <strong>Get Help Now</strong> verifies whether your Discord account is in our official help server and redirects you straight to the help channel.</p></div>
@@ -970,7 +1066,7 @@ function renderHTML() {
     </div>
   </div>
 
-  <!-- GLOBAL TWO-COLUMN FOOTER -->
+  <!-- GLOBAL FULL-WIDTH TWO-COLUMN FOOTER -->
   <footer class="site-footer">
     <div class="container">
       <div class="footer-grid">
@@ -1311,7 +1407,6 @@ function renderHTML() {
       }).join("");
     }
 
-    // Build scrollable custom dropdown pickers with downward caret for roles & channels
     function renderPickers() {
       document.querySelectorAll(".picker-slot").forEach(slot => {
         const cfgKey = slot.getAttribute("data-cfg");
