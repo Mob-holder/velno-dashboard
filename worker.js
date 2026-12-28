@@ -1,5 +1,5 @@
 // ============================================================================
-// VELNO DASHBOARD — CLOUDFLARE WORKER (PART 1 OF 2)
+// VELNO DASHBOARD — CLOUDFLARE WORKER (UPGRADED EDITION)
 // ============================================================================
 // Required Cloudflare Worker Environment Variables (Settings -> Variables):
 //   DISCORD_CLIENT_SECRET = your_oauth2_client_secret  (encrypt as Secret)
@@ -16,7 +16,6 @@ const CONFIG = {
   BOT_NAME: "Velno",
   BOT_TAGLINE: "Clean, effortless server management & moderation.",
   BOT_DESCRIPTION: "Velno is a clean, intuitive Discord bot built to streamline server management and moderation. Invite Velno to unlock powerful tools for moderation, staff management, ticketing, applications, and much more.",
-  // Paste your direct image URLs below (Discord CDN, Imgur, etc.)
   VELNO_PFP_URL: "https://i.ibb.co/Xkz2vM9Z/Screenshot-2026-10-18-15-47-10-62-dba69a5e82e939c3ddef13f99a115ca3.jpg",
   VELNO_BANNER_URL: "https://i.ibb.co/9kpyk626/Screenshot-2026-10-18-15-43-25-33-dba69a5e82e939c3ddef13f99a115ca3.jpg",
 };
@@ -79,7 +78,6 @@ export default {
     const redirectUri = `${origin}/callback`;
     const secret = env.SESSION_SECRET || env.DISCORD_CLIENT_SECRET || "velno-fallback-key";
 
-    // 1. OAuth2 Login Redirect
     if (url.pathname === "/login") {
       const authUrl = new URL("https://discord.com/oauth2/authorize");
       authUrl.searchParams.set("client_id", CONFIG.CLIENT_ID);
@@ -89,7 +87,6 @@ export default {
       return Response.redirect(authUrl.toString(), 302);
     }
 
-    // 2. OAuth2 Callback
     if (url.pathname === "/callback") {
       const code = url.searchParams.get("code");
       if (!code) return Response.redirect(`${origin}/?error=no_code`, 302);
@@ -133,7 +130,6 @@ export default {
       });
     }
 
-    // 3. Logout
     if (url.pathname === "/logout") {
       return new Response(null, {
         status: 302,
@@ -144,13 +140,11 @@ export default {
       });
     }
 
-    // 4. API: Current User
     if (url.pathname === "/api/me") {
       const session = await readSession(request, secret);
       return jsonResponse({ authenticated: !!session, user: session ? session.user : null });
     }
 
-    // 5. API: User's Manageable Guilds + Bot Presence Check
     if (url.pathname === "/api/guilds") {
       const session = await readSession(request, secret);
       if (!session) return jsonResponse({ error: "Unauthorized" }, 401);
@@ -161,7 +155,6 @@ export default {
       if (!userGuildsRes.ok) return jsonResponse({ error: "Failed to fetch Discord servers" }, 502);
       const userGuilds = await userGuildsRes.json();
 
-      // Optional: check which servers Velno is currently in
       const botGuildIds = new Set();
       if (env.DISCORD_BOT_TOKEN) {
         const botRes = await fetch(`${DISCORD_API}/users/@me/guilds`, {
@@ -173,7 +166,6 @@ export default {
         }
       }
 
-      // Filter to servers where user has Manage Guild (0x20) or Administrator (0x8)
       const manageable = userGuilds
         .filter((g) => {
           const perms = BigInt(g.permissions || 0);
@@ -192,7 +184,6 @@ export default {
       return jsonResponse({ guilds: manageable, has_bot_token: !!env.DISCORD_BOT_TOKEN });
     }
 
-    // 6. API: Load / Save Guild Dashboard Config (Cloudflare KV if bound)
     if (url.pathname.startsWith("/api/config/")) {
       const session = await readSession(request, secret);
       if (!session) return jsonResponse({ error: "Unauthorized" }, 401);
@@ -212,7 +203,6 @@ export default {
       }
     }
 
-    // 7. Serve Frontend SPA
     return new Response(renderHTML(), {
       headers: { "Content-Type": "text/html; charset=utf-8" },
     });
@@ -220,16 +210,31 @@ export default {
 };
 
 // ============================================================================
-// STYLESHEET (Professional Dark Dyno-Inspired Theme)
+// CUSTOM SVG ICONS (No Standard Emojis)
+// ============================================================================
+const ICONS = {
+  shield: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
+  ticket: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/></svg>`,
+  apps: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h5"/></svg>`,
+  staff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+  loa: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>`,
+  quota: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V8"/><path d="M17 16v-3"/></svg>`,
+  welcome: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>`,
+  grid: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>`,
+  back: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>`,
+};
+
+// ============================================================================
+// STYLESHEET (Refined Dark Dyno-Style Theme, Fixed Mobile Frames & Animations)
 // ============================================================================
 const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap');
 
 :root {
-  --bg-base: #09090b;
-  --bg-elevated: #111114;
-  --bg-card: #16161a;
-  --bg-card-hover: #1c1c22;
+  --bg-base: #070709;
+  --bg-elevated: #0e0e12;
+  --bg-card: #131318;
+  --bg-card-hover: #1a1a22;
   --border: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.16);
   --text-primary: #fafafa;
@@ -239,265 +244,322 @@ const CSS = `
   --accent-text: #09090b;
   --discord: #5865F2;
   --discord-hover: #4752C4;
+  --indigo-glow: rgba(88, 101, 242, 0.18);
   --success: #22c55e;
-  --warning: #eab308;
   --danger: #ef4444;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 18px;
-  --shadow-card: 0 10px 30px -10px rgba(0, 0, 0, 0.6);
-  --transition: 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --shadow-card: 0 12px 36px -12px rgba(0, 0, 0, 0.65);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-* { box-sizing: border-box; margin: 0; padding: 0; }
+* { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
 html { scroll-behavior: smooth; }
 body {
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   background-color: var(--bg-base);
   color: var(--text-primary);
-  line-height: 1.6;
+  line-height: 1.55;
   min-height: 100vh;
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
 }
-h1, h2, h3, h4 { font-family: 'Plus Jakarta Sans', sans-serif; letter-spacing: -0.02em; }
+h1, h2, h3, h4 { font-family: 'Plus Jakarta Sans', sans-serif; letter-spacing: -0.025em; }
 code, .mono { font-family: 'JetBrains Mono', monospace; }
 a { color: inherit; text-decoration: none; }
 
-/* Subtle ambient background glow */
+/* Animated subtle ambient glow */
 .ambient-bg {
   position: fixed; inset: 0; z-index: -1; pointer-events: none;
   background:
-    radial-gradient(circle at 15% 10%, rgba(255, 255, 255, 0.045), transparent 40%),
-    radial-gradient(circle at 85% 20%, rgba(88, 101, 242, 0.06), transparent 45%);
+    radial-gradient(600px circle at 15% 10%, rgba(255, 255, 255, 0.04), transparent 55%),
+    radial-gradient(650px circle at 85% 15%, rgba(88, 101, 242, 0.085), transparent 60%),
+    radial-gradient(500px circle at 50% 95%, rgba(88, 101, 242, 0.04), transparent 55%);
+  animation: ambientShift 14s ease-in-out infinite alternate;
+}
+@keyframes ambientShift {
+  from { opacity: 0.85; transform: scale(1); }
+  to { opacity: 1; transform: scale(1.03); }
 }
 
 /* Top Navbar */
 .navbar {
-  position: sticky; top: 0; z-index: 50;
-  height: 68px;
-  background: rgba(9, 9, 11, 0.78);
-  backdrop-filter: blur(16px);
+  position: sticky; top: 0; z-index: 60;
+  height: 64px;
+  background: rgba(7, 7, 9, 0.82);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   border-bottom: 1px solid var(--border);
   display: flex; align-items: center; justify-content: space-between;
-  padding: 0 clamp(16px, 4vw, 48px);
+  padding: 0 clamp(14px, 4vw, 40px);
+  gap: 12px;
 }
-.nav-brand { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 1.15rem; cursor: pointer; }
+.nav-brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.08rem; cursor: pointer; flex-shrink: 0; }
 .nav-avatar {
-  width: 36px; height: 36px; border-radius: 10px;
+  width: 34px; height: 34px; border-radius: 10px;
   background: linear-gradient(135deg, #ffffff 0%, #a1a1aa 100%);
   color: #09090b; display: grid; place-items: center; font-weight: 800;
   overflow: hidden; border: 1px solid var(--border-strong);
 }
 .nav-avatar img { width: 100%; height: 100%; object-fit: cover; }
-.nav-links { display: flex; align-items: center; gap: 28px; color: var(--text-secondary); font-size: 0.92rem; font-weight: 500; }
+.nav-links { display: flex; align-items: center; gap: 26px; color: var(--text-secondary); font-size: 0.9rem; font-weight: 500; }
+.nav-links a { transition: color 0.2s var(--ease); }
 .nav-links a:hover { color: var(--text-primary); }
-.nav-actions { display: flex; align-items: center; gap: 12px; }
+.nav-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
 /* Buttons */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  padding: 10px 18px; border-radius: var(--radius-sm);
+  padding: 11px 20px; border-radius: var(--radius-sm);
   font-size: 0.9rem; font-weight: 600; cursor: pointer;
-  border: 1px solid transparent; transition: var(--transition);
+  border: 1px solid transparent; transition: transform 0.18s var(--ease), background 0.18s var(--ease), border-color 0.18s var(--ease), box-shadow 0.18s var(--ease);
   white-space: nowrap;
 }
+.btn:active { transform: scale(0.97); }
 .btn-primary { background: var(--accent); color: var(--accent-text); }
-.btn-primary:hover { background: #e4e4e7; transform: translateY(-1px); }
+.btn-primary:hover { background: #e4e4e7; transform: translateY(-1px); box-shadow: 0 8px 20px rgba(255,255,255,0.12); }
 .btn-discord { background: var(--discord); color: #ffffff; }
-.btn-discord:hover { background: var(--discord-hover); transform: translateY(-1px); }
+.btn-discord:hover { background: var(--discord-hover); transform: translateY(-1px); box-shadow: 0 8px 22px rgba(88,101,242,0.35); }
 .btn-ghost { background: rgba(255,255,255,0.04); color: var(--text-primary); border-color: var(--border); }
 .btn-ghost:hover { background: rgba(255,255,255,0.09); border-color: var(--border-strong); }
-.btn-sm { padding: 7px 13px; font-size: 0.83rem; }
+.btn-sm { padding: 8px 13px; font-size: 0.82rem; border-radius: 9px; }
 
 /* User Profile Pill */
 .user-pill {
-  position: relative; display: flex; align-items: center; gap: 10px;
-  padding: 5px 12px 5px 6px; border-radius: 999px;
+  position: relative; display: flex; align-items: center; gap: 8px;
+  padding: 4px 12px 4px 5px; border-radius: 999px;
   background: var(--bg-card); border: 1px solid var(--border);
-  cursor: pointer; transition: var(--transition);
+  cursor: pointer; transition: 0.2s var(--ease);
 }
 .user-pill:hover { border-color: var(--border-strong); background: var(--bg-card-hover); }
 .user-pill img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
 .user-dropdown {
-  position: absolute; top: calc(100% + 10px); right: 0; width: 190px;
+  position: absolute; top: calc(100% + 10px); right: 0; width: 196px;
   background: var(--bg-elevated); border: 1px solid var(--border-strong);
   border-radius: var(--radius-md); padding: 6px; box-shadow: var(--shadow-card);
-  display: none; flex-direction: column; gap: 2px;
+  display: none; flex-direction: column; gap: 2px; z-index: 80;
 }
-.user-dropdown.open { display: flex; animation: fadeIn 0.15s ease; }
+.user-dropdown.open { display: flex; animation: popIn 0.18s var(--ease); }
 .user-dropdown a, .user-dropdown button {
   text-align: left; padding: 9px 12px; border-radius: 8px;
   background: transparent; border: none; color: var(--text-secondary);
-  font-size: 0.88rem; font-weight: 500; cursor: pointer; transition: var(--transition);
+  font-size: 0.88rem; font-weight: 500; cursor: pointer; transition: 0.15s;
 }
 .user-dropdown a:hover, .user-dropdown button:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
 .user-dropdown .danger:hover { color: var(--danger); background: rgba(239,68,68,0.1); }
 
-/* Views */
-.view { display: none; animation: fadeIn 0.25s ease; }
-.view.active { display: block; }
-@keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+/* Views & Smooth Entrance Animations */
+.view { display: none; }
+.view.active { display: block; animation: viewEnter 0.35s var(--ease); }
+@keyframes viewEnter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes popIn { from { opacity: 0; transform: translateY(-4px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
 
 /* Hero Section */
-.container { max-width: 1180px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 32px); }
-.hero { padding: 72px 0 56px; text-align: center; }
+.container { width: 100%; max-width: 1160px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 32px); }
+.hero { padding: clamp(32px, 6vw, 68px) 0 clamp(36px, 5vw, 56px); text-align: center; }
 .hero-banner {
-  width: 100%; max-width: 820px; height: 190px; margin: 0 auto 28px;
+  width: 100%; max-width: 820px; height: clamp(130px, 28vw, 210px); margin: 0 auto 24px;
   border-radius: var(--radius-lg); border: 1px solid var(--border);
-  background: linear-gradient(135deg, #18181b 0%, #09090b 60%, #1e1b4b 100%);
+  background: linear-gradient(135deg, #16161c 0%, #09090d 60%, #1d1b46 100%);
   overflow: hidden; position: relative; box-shadow: var(--shadow-card);
   display: flex; align-items: center; justify-content: center;
 }
 .hero-banner img { width: 100%; height: 100%; object-fit: cover; }
 .hero-badge {
   display: inline-flex; align-items: center; gap: 8px;
-  padding: 6px 14px; border-radius: 999px; font-size: 0.8rem; font-weight: 600;
-  background: rgba(255,255,255,0.06); border: 1px solid var(--border);
-  color: var(--text-secondary); margin-bottom: 20px;
+  padding: 6px 14px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
+  background: rgba(255,255,255,0.05); border: 1px solid var(--border);
+  color: var(--text-secondary); margin-bottom: 18px;
 }
-.hero-badge .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); box-shadow: 0 0 10px var(--success); }
-.hero h1 { font-size: clamp(2.3rem, 5vw, 3.8rem); font-weight: 800; line-height: 1.1; margin-bottom: 18px; }
-.hero p { max-width: 640px; margin: 0 auto 30px; color: var(--text-secondary); font-size: 1.08rem; }
-.hero-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+.hero-badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); box-shadow: 0 0 10px var(--success); animation: pulse 2s infinite; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.45; } }
+.hero h1 { font-size: clamp(2rem, 6vw, 3.6rem); font-weight: 800; line-height: 1.08; margin-bottom: 16px; }
+.hero p { max-width: 600px; margin: 0 auto 28px; color: var(--text-secondary); font-size: clamp(0.95rem, 2.5vw, 1.06rem); }
+.hero-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 
 /* Features Grid */
-.section { padding: 64px 0; }
-.section-header { text-align: center; margin-bottom: 42px; }
-.section-header h2 { font-size: 2rem; margin-bottom: 10px; }
-.section-header p { color: var(--text-secondary); }
-.features-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+.section { padding: clamp(36px, 6vw, 64px) 0; }
+.section-header { text-align: center; margin-bottom: 34px; }
+.section-header h2 { font-size: clamp(1.55rem, 4vw, 2.1rem); margin-bottom: 8px; }
+.section-header p { color: var(--text-secondary); font-size: 0.95rem; max-width: 560px; margin: 0 auto; }
+.features-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
 .feature-card {
   background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: var(--radius-md); padding: 24px; transition: var(--transition);
+  border-radius: var(--radius-md); padding: 22px; transition: transform 0.25s var(--ease), border-color 0.25s var(--ease), background 0.25s var(--ease);
 }
-.feature-card:hover { border-color: var(--border-strong); transform: translateY(-3px); background: var(--bg-card-hover); }
-.feature-icon {
-  width: 42px; height: 42px; border-radius: 10px;
-  background: rgba(255,255,255,0.06); border: 1px solid var(--border);
-  display: grid; place-items: center; font-size: 1.25rem; margin-bottom: 16px;
+.feature-card:hover { border-color: rgba(88, 101, 242, 0.45); transform: translateY(-4px); background: var(--bg-card-hover); }
+.icon-box {
+  width: 44px; height: 44px; border-radius: 12px;
+  background: linear-gradient(145deg, rgba(88, 101, 242, 0.16), rgba(255, 255, 255, 0.04));
+  border: 1px solid rgba(88, 101, 242, 0.28);
+  color: #a5b4fc;
+  display: grid; place-items: center; margin-bottom: 16px;
 }
-.feature-card h3 { font-size: 1.12rem; margin-bottom: 8px; }
-.feature-card p { color: var(--text-secondary); font-size: 0.92rem; }
+.icon-box svg { width: 22px; height: 22px; }
+.icon-box.sm { width: 36px; height: 36px; border-radius: 10px; margin-bottom: 0; flex-shrink: 0; }
+.icon-box.sm svg { width: 18px; height: 18px; }
+.feature-card h3 { font-size: 1.08rem; margin-bottom: 6px; }
+.feature-card p { color: var(--text-secondary); font-size: 0.89rem; }
 
-/* Server Selector Grid (Disboard / Dyno Style) */
-.servers-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin: 40px 0 28px; }
-.server-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 18px; padding-bottom: 64px; }
+/* Server Selector Grid */
+.servers-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; margin: 28px 0 22px; }
+.server-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; padding-bottom: 64px; }
 .server-card {
   background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: var(--radius-md); padding: 20px; display: flex; flex-direction: column; gap: 16px;
-  transition: var(--transition);
+  border-radius: var(--radius-md); padding: 18px; display: flex; flex-direction: column; gap: 14px;
+  transition: transform 0.22s var(--ease), border-color 0.22s var(--ease);
 }
 .server-card:hover { border-color: var(--border-strong); transform: translateY(-2px); }
-.server-top { display: flex; align-items: center; gap: 14px; }
+.server-top { display: flex; align-items: center; gap: 12px; }
 .server-icon {
-  width: 52px; height: 52px; border-radius: 14px; flex-shrink: 0;
-  background: #27272a; display: grid; place-items: center; font-weight: 700; font-size: 1.1rem;
+  width: 48px; height: 48px; border-radius: 13px; flex-shrink: 0;
+  background: #22222a; display: grid; place-items: center; font-weight: 700; font-size: 1.05rem;
   overflow: hidden; border: 1px solid var(--border);
 }
 .server-icon img { width: 100%; height: 100%; object-fit: cover; }
-.server-meta h4 { font-size: 1rem; margin-bottom: 3px; word-break: break-word; }
-.server-meta span { font-size: 0.82rem; color: var(--text-muted); }
-.server-actions { display: flex; gap: 10px; margin-top: auto; }
+.server-meta h4 { font-size: 0.98rem; margin-bottom: 2px; word-break: break-word; }
+.server-meta span { font-size: 0.8rem; color: var(--text-muted); }
+.server-actions { display: flex; gap: 8px; margin-top: auto; }
 .server-actions .btn { flex: 1; }
 
-/* Dyno-Like Dashboard Layout */
-.dash-layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 68px); }
+/* Dyno-Style Dashboard Layout */
+.dash-layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 64px); }
 .sidebar {
   background: var(--bg-elevated); border-right: 1px solid var(--border);
-  padding: 20px 14px; display: flex; flex-direction: column; gap: 6px;
+  padding: 18px 12px; display: flex; flex-direction: column; gap: 4px;
 }
 .sidebar-guild {
-  display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+  display: flex; align-items: center; gap: 11px; padding: 10px 12px;
   border-radius: var(--radius-md); background: var(--bg-card); border: 1px solid var(--border);
-  margin-bottom: 14px;
+  margin-bottom: 10px;
 }
 .sidebar-guild .server-icon { width: 38px; height: 38px; border-radius: 10px; font-size: 0.9rem; }
-.sidebar-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); padding: 10px 12px 4px; font-weight: 700; }
+.sidebar-nav { display: flex; flex-direction: column; gap: 3px; }
+.sidebar-label { font-size: 0.69rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); padding: 10px 12px 4px; font-weight: 700; }
 .side-btn {
   display: flex; align-items: center; gap: 10px; width: 100%;
-  padding: 10px 12px; border-radius: var(--radius-sm); border: none;
+  padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid transparent;
   background: transparent; color: var(--text-secondary);
-  font-size: 0.9rem; font-weight: 500; cursor: pointer; text-align: left; transition: var(--transition);
+  font-size: 0.88rem; font-weight: 500; cursor: pointer; text-align: left;
+  transition: 0.18s var(--ease); white-space: nowrap;
 }
+.side-btn svg { width: 17px; height: 17px; flex-shrink: 0; opacity: 0.8; }
 .side-btn:hover { background: rgba(255,255,255,0.05); color: var(--text-primary); }
-.side-btn.active { background: rgba(255,255,255,0.1); color: var(--text-primary); font-weight: 600; }
+.side-btn.active { background: rgba(88, 101, 242, 0.14); border-color: rgba(88, 101, 242, 0.3); color: #ffffff; font-weight: 600; }
+.side-btn.active svg { color: #a5b4fc; opacity: 1; }
 
-.dash-main { padding: 32px clamp(20px, 4vw, 48px) 100px; max-width: 1050px; }
-.dash-title { margin-bottom: 24px; }
-.dash-title h2 { font-size: 1.65rem; margin-bottom: 4px; }
-.dash-title p { color: var(--text-secondary); font-size: 0.93rem; }
+.demo-banner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 16px; border-radius: var(--radius-md); margin-bottom: 20px;
+  background: rgba(88, 101, 242, 0.12); border: 1px solid rgba(88, 101, 242, 0.3);
+  font-size: 0.86rem; color: #e0e7ff;
+}
+
+.dash-main { padding: clamp(20px, 3vw, 34px) clamp(16px, 4vw, 44px) 120px; max-width: 1080px; width: 100%; }
+.dash-title { margin-bottom: 20px; }
+.dash-title h2 { font-size: clamp(1.35rem, 3vw, 1.7rem); margin-bottom: 4px; }
+.dash-title p { color: var(--text-secondary); font-size: 0.9rem; }
 
 /* Module Toggle Cards */
-.modules-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; }
+.modules-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(265px, 1fr)); gap: 14px; }
 .module-card {
   background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: var(--radius-md); padding: 20px; display: flex; flex-direction: column; gap: 12px;
+  border-radius: var(--radius-md); padding: 18px; display: flex; flex-direction: column; gap: 12px;
+  transition: transform 0.2s var(--ease), border-color 0.2s var(--ease), background 0.2s var(--ease);
 }
+.module-card:hover { border-color: var(--border-strong); background: var(--bg-card-hover); transform: translateY(-2px); }
 .module-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.module-card p { font-size: 0.86rem; color: var(--text-secondary); }
+.module-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.module-title h4 { font-size: 0.98rem; }
+.module-card p { font-size: 0.84rem; color: var(--text-secondary); }
+.module-footer { display: flex; align-items: center; justify-content: space-between; margin-top: auto; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.05); }
+.status-tag { font-size: 0.74rem; font-weight: 600; color: var(--text-muted); }
+.status-tag.on { color: var(--success); }
 
-/* Pure CSS Toggle Switch */
-.switch { position: relative; display: inline-block; width: 44px; height: 24px; flex-shrink: 0; }
+/* Smooth Toggle Switch */
+.switch { position: relative; display: inline-block; width: 46px; height: 26px; flex-shrink: 0; }
 .switch input { opacity: 0; width: 0; height: 0; }
 .slider {
-  position: absolute; cursor: pointer; inset: 0; background: #27272a;
-  border: 1px solid var(--border-strong); transition: 0.2s; border-radius: 999px;
+  position: absolute; cursor: pointer; inset: 0; background: #272730;
+  border: 1px solid var(--border-strong); transition: 0.25s var(--ease); border-radius: 999px;
 }
 .slider:before {
-  position: absolute; content: ""; height: 18px; width: 18px; left: 2px; bottom: 2px;
-  background: #a1a1aa; transition: 0.2s; border-radius: 50%;
+  position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px;
+  background: #a1a1aa; transition: 0.25s var(--ease); border-radius: 50%;
 }
-input:checked + .slider { background: #ffffff; border-color: #ffffff; }
-input:checked + .slider:before { transform: translateX(20px); background: #09090b; }
+input:checked + .slider { background: var(--discord); border-color: var(--discord); box-shadow: 0 0 12px rgba(88,101,242,0.45); }
+input:checked + .slider:before { transform: translateX(20px); background: #ffffff; }
 
-/* Form Inputs */
+/* Form Panels */
 .panel-box {
   background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: var(--radius-md); padding: 24px; margin-bottom: 20px;
+  border-radius: var(--radius-md); padding: clamp(16px, 3vw, 24px); margin-bottom: 18px;
 }
-.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-top: 14px; }
-.field label { display: block; font-size: 0.83rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 10px; }
+.field label { display: block; font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px; }
 .field input, .field select, .field textarea {
   width: 100%; padding: 10px 12px; border-radius: var(--radius-sm);
   background: var(--bg-base); border: 1px solid var(--border);
-  color: var(--text-primary); font-family: inherit; font-size: 0.9rem;
+  color: var(--text-primary); font-family: inherit; font-size: 0.88rem; transition: border-color 0.2s;
 }
-.field input:focus, .field select:focus, .field textarea:focus { outline: none; border-color: var(--accent); }
+.field input:focus, .field select:focus, .field textarea:focus { outline: none; border-color: var(--discord); }
 
-/* Floating Unsaved Changes Bar (Dyno Style) */
+/* FIXED Floating Unsaved Changes Bar (Completely Hidden When Inactive) */
 .save-bar {
-  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(120px);
-  background: #18181b; border: 1px solid var(--border-strong);
-  padding: 12px 18px; border-radius: var(--radius-md); box-shadow: 0 20px 50px rgba(0,0,0,0.8);
-  display: flex; align-items: center; gap: 18px; z-index: 100; transition: 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+  position: fixed; bottom: 18px; left: 50%;
+  width: calc(100% - 28px); max-width: 560px;
+  transform: translateX(-50%) translateY(calc(100% + 40px));
+  opacity: 0; pointer-events: none;
+  background: #16161d; border: 1px solid var(--border-strong);
+  padding: 12px 16px; border-radius: var(--radius-md);
+  box-shadow: 0 20px 50px rgba(0,0,0,0.85);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  z-index: 120;
+  transition: transform 0.28s var(--ease), opacity 0.25s var(--ease);
 }
-.save-bar.visible { transform: translateX(-50%) translateY(0); }
+.save-bar.visible {
+  transform: translateX(-50%) translateY(0);
+  opacity: 1; pointer-events: auto;
+}
 
 footer {
-  border-top: 1px solid var(--border); padding: 32px 0; text-align: center;
-  color: var(--text-muted); font-size: 0.86rem; margin-top: 40px;
+  border-top: 1px solid var(--border); padding: 28px 0; text-align: center;
+  color: var(--text-muted); font-size: 0.84rem; margin-top: 24px;
 }
 
+/* Mobile Responsive Adjustments */
 @media (max-width: 820px) {
   .nav-links { display: none; }
   .dash-layout { grid-template-columns: 1fr; }
-  .sidebar { border-right: none; border-bottom: 1px solid var(--border); }
+  .sidebar {
+    border-right: none; border-bottom: 1px solid var(--border);
+    padding: 12px 14px; gap: 10px;
+  }
+  .sidebar-guild { margin-bottom: 0; }
+  .sidebar-label { display: none; }
+  .sidebar-nav {
+    flex-direction: row; overflow-x: auto; gap: 6px; padding-bottom: 4px;
+    scrollbar-width: none;
+  }
+  .sidebar-nav::-webkit-scrollbar { display: none; }
+  .side-btn { width: auto; flex-shrink: 0; padding: 8px 12px; font-size: 0.82rem; }
+  .hero-cta .btn { flex: 1 1 auto; min-width: 140px; }
 }
 `;
-// ============================================================================
-// VELNO DASHBOARD — CLOUDFLARE WORKER (PART 2 OF 2)
-// Append this directly below Part 1 in worker.js
-// ============================================================================
 
+// ============================================================================
+// HTML & CLIENT APP
+// ============================================================================
 function renderHTML() {
   const safeCfg = JSON.stringify(CONFIG).replace(/</g, "\\u003c");
+  const safeIcons = JSON.stringify(ICONS).replace(/</g, "\\u003c");
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${CONFIG.BOT_NAME} — Discord Server Management & Moderation</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+  <title>${CONFIG.BOT_NAME} — Discord Server Management &amp; Moderation</title>
   <link rel="icon" href="${CONFIG.VELNO_PFP_URL || ""}" />
   <style>${CSS}</style>
 </head>
@@ -512,6 +574,7 @@ function renderHTML() {
     </div>
     <div class="nav-links">
       <a href="#features" onclick="navigate('landing')">Features</a>
+      <a href="#dashboard" onclick="openPreviewDashboard()">Dashboard</a>
       <a href="${CONFIG.SUPPORT_URL}" target="_blank" rel="noopener">Support</a>
       <a href="${CONFIG.BOT_INVITE}" target="_blank" rel="noopener">Invite</a>
     </div>
@@ -531,7 +594,7 @@ function renderHTML() {
       <p>${CONFIG.BOT_DESCRIPTION}</p>
       <div class="hero-cta">
         <a href="${CONFIG.BOT_INVITE}" target="_blank" rel="noopener" class="btn btn-primary">Add to Server</a>
-        <a href="/login" class="btn btn-discord" id="hero-dash-btn">Open Dashboard</a>
+        <button class="btn btn-discord" id="hero-dash-btn" onclick="handleDashboardClick()">Open Dashboard</button>
         <a href="${CONFIG.SUPPORT_URL}" target="_blank" rel="noopener" class="btn btn-ghost">Join Support</a>
       </div>
     </section>
@@ -539,36 +602,36 @@ function renderHTML() {
     <section class="section container" id="features">
       <div class="section-header">
         <h2>Everything your server needs</h2>
-        <p>Built from the ground up with clean embeds, fast slash commands, and per-server isolation.</p>
+        <p>Built with custom controls, clean embeds, fast slash commands, and per-server isolation.</p>
       </div>
       <div class="features-grid">
         <div class="feature-card">
-          <div class="feature-icon">🛡️</div>
+          <div class="icon-box">${ICONS.shield}</div>
           <h3>Moderation Suite</h3>
           <p>Mute, warn, ban, unmute, case logs, attachment proofs, and automatic expiration timers stored per server.</p>
         </div>
         <div class="feature-card">
-          <div class="feature-icon">🎫</div>
+          <div class="icon-box">${ICONS.ticket}</div>
           <h3>Tickets &amp; Transcripts</h3>
           <p>Multi-panel dropdowns, priority selectors, claim/transfer/notify controls, staff notes, and HTML transcripts.</p>
         </div>
         <div class="feature-card">
-          <div class="feature-icon">📋</div>
+          <div class="icon-box">${ICONS.apps}</div>
           <h3>Staff Applications</h3>
           <p>Multi-step modal forms, reviewer claiming, custom decision DMs, eligibility checks, and auto-role on approval.</p>
         </div>
         <div class="feature-card">
-          <div class="feature-icon">⚖️</div>
+          <div class="icon-box">${ICONS.staff}</div>
           <h3>Staff Management</h3>
           <p>Promote, demote, remove, warn, and issue severity-based strikes with automatic expiration tracking.</p>
         </div>
         <div class="feature-card">
-          <div class="feature-icon">🏖️</div>
+          <div class="icon-box">${ICONS.loa}</div>
           <h3>LOA System</h3>
           <p>DM wizard requests, approve/deny buttons, role backup &amp; restore, and live active LOA listings.</p>
         </div>
         <div class="feature-card">
-          <div class="feature-icon">📊</div>
+          <div class="icon-box">${ICONS.quota}</div>
           <h3>Quota Tracking</h3>
           <p>Automated message and moderation action quotas per role with live leaderboards and weekly resets.</p>
         </div>
@@ -587,9 +650,9 @@ function renderHTML() {
     <div class="servers-header">
       <div>
         <h2>Select a Server</h2>
-        <p style="color: var(--text-secondary); font-size: 0.92rem;">Choose a server you manage to configure Velno modules.</p>
+        <p style="color: var(--text-secondary); font-size: 0.9rem;">Choose a server you manage to configure Velno modules.</p>
       </div>
-      <div style="display:flex; gap:10px;">
+      <div style="display:flex; gap:8px;">
         <button class="btn btn-ghost btn-sm" onclick="loadGuilds()">Refresh</button>
         <a href="${CONFIG.BOT_INVITE}" target="_blank" rel="noopener" class="btn btn-primary btn-sm">+ Add to Server</a>
       </div>
@@ -604,27 +667,33 @@ function renderHTML() {
     <div class="dash-layout">
       <aside class="sidebar">
         <div class="sidebar-guild">
-          <div class="server-icon" id="side-guild-icon">S</div>
+          <div class="server-icon" id="side-guild-icon">V</div>
           <div style="min-width:0;">
-            <div id="side-guild-name" style="font-weight:700; font-size:0.9rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Server</div>
-            <div id="side-guild-meta" style="font-size:0.75rem; color:var(--text-muted);">Managing</div>
+            <div id="side-guild-name" style="font-weight:700; font-size:0.9rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Velno Preview</div>
+            <div id="side-guild-meta" style="font-size:0.74rem; color:var(--text-muted);">Interactive Demo</div>
           </div>
         </div>
-        <button class="side-btn" onclick="navigate('servers')">&larr; Switch Server</button>
-        <div class="sidebar-label">Core</div>
-        <button class="side-btn active" data-tab="overview" onclick="switchTab('overview', this)">Overview &amp; Modules</button>
-        <button class="side-btn" data-tab="welcome" onclick="switchTab('welcome', this)">Welcome &amp; Boosts</button>
-        <div class="sidebar-label">Protection &amp; Staff</div>
-        <button class="side-btn" data-tab="moderation" onclick="switchTab('moderation', this)">Moderation</button>
-        <button class="side-btn" data-tab="management" onclick="switchTab('management', this)">Management &amp; LOA</button>
-        <div class="sidebar-label">Support</div>
-        <button class="side-btn" data-tab="tickets" onclick="switchTab('tickets', this)">Tickets</button>
-        <button class="side-btn" data-tab="applications" onclick="switchTab('applications', this)">Applications</button>
-        <button class="side-btn" data-tab="quotas" onclick="switchTab('quotas', this)">Quotas</button>
+        <div class="sidebar-nav">
+          <button class="side-btn" id="switch-server-btn" onclick="handleSwitchServer()">${ICONS.back} Switch</button>
+          <div class="sidebar-label">Core</div>
+          <button class="side-btn active" data-tab="overview" onclick="switchTab('overview', this)">${ICONS.grid} Modules</button>
+          <button class="side-btn" data-tab="welcome" onclick="switchTab('welcome', this)">${ICONS.welcome} Welcome</button>
+          <div class="sidebar-label">Protection</div>
+          <button class="side-btn" data-tab="moderation" onclick="switchTab('moderation', this)">${ICONS.shield} Moderation</button>
+          <button class="side-btn" data-tab="management" onclick="switchTab('management', this)">${ICONS.staff} Management</button>
+          <div class="sidebar-label">Support</div>
+          <button class="side-btn" data-tab="tickets" onclick="switchTab('tickets', this)">${ICONS.ticket} Tickets</button>
+          <button class="side-btn" data-tab="applications" onclick="switchTab('applications', this)">${ICONS.apps} Applications</button>
+          <button class="side-btn" data-tab="quotas" onclick="switchTab('quotas', this)">${ICONS.quota} Quotas</button>
+        </div>
       </aside>
 
       <div class="dash-main">
-        <!-- Overview -->
+        <div class="demo-banner" id="demo-banner" style="display:none;">
+          <span><strong>Preview Mode:</strong> Explore all Velno toggles and settings. Login with Discord to load and save your real server.</span>
+          <a href="/login" class="btn btn-discord btn-sm">Login with Discord</a>
+        </div>
+
         <div id="tab-overview" class="dash-tab">
           <div class="dash-title">
             <h2>Modules Overview</h2>
@@ -633,7 +702,6 @@ function renderHTML() {
           <div class="modules-grid" id="modules-grid"></div>
         </div>
 
-        <!-- Welcome -->
         <div id="tab-welcome" class="dash-tab" style="display:none;">
           <div class="dash-title">
             <h2>Welcome, Goodbye &amp; Boosts</h2>
@@ -650,7 +718,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- Moderation -->
         <div id="tab-moderation" class="dash-tab" style="display:none;">
           <div class="dash-title">
             <h2>Moderation Settings</h2>
@@ -667,7 +734,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- Management & LOA -->
         <div id="tab-management" class="dash-tab" style="display:none;">
           <div class="dash-title">
             <h2>Staff Management &amp; LOA</h2>
@@ -683,7 +749,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- Tickets -->
         <div id="tab-tickets" class="dash-tab" style="display:none;">
           <div class="dash-title">
             <h2>Ticket System</h2>
@@ -699,7 +764,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- Applications -->
         <div id="tab-applications" class="dash-tab" style="display:none;">
           <div class="dash-title">
             <h2>Staff Applications</h2>
@@ -715,7 +779,6 @@ function renderHTML() {
           </div>
         </div>
 
-        <!-- Quotas -->
         <div id="tab-quotas" class="dash-tab" style="display:none;">
           <div class="dash-title">
             <h2>Staff Quotas</h2>
@@ -733,9 +796,9 @@ function renderHTML() {
     </div>
   </section>
 
-  <!-- Floating Save Bar -->
+  <!-- Floating Save Bar (Completely hidden until a change is made) -->
   <div class="save-bar" id="save-bar">
-    <span style="font-size:0.9rem; font-weight:500;">Careful &mdash; you have unsaved changes!</span>
+    <span style="font-size:0.86rem; font-weight:500;">Careful &mdash; you have unsaved changes!</span>
     <div style="display:flex; gap:8px;">
       <button class="btn btn-ghost btn-sm" onclick="resetUnsaved()">Reset</button>
       <button class="btn btn-primary btn-sm" onclick="saveGuildConfig()">Save Changes</button>
@@ -744,18 +807,20 @@ function renderHTML() {
 
   <script>
     const VELNO_CFG = ${safeCfg};
+    const VELNO_ICONS = ${safeIcons};
     const MODULES = [
-      { id: "moderation", name: "Moderation", desc: "Mute, warn, ban, unmute, case logs, and proof uploads." },
-      { id: "tickets", name: "Tickets", desc: "Multi-panel tickets, claiming, priority, and HTML transcripts." },
-      { id: "applications", name: "Applications", desc: "Multi-step forms, reviewer claiming, and auto-role on approval." },
-      { id: "management", name: "Staff Management", desc: "Promotions, demotions, strikes, and official staff warnings." },
-      { id: "loa", name: "Leave of Absence", desc: "DM wizard LOA requests with role backup & restore." },
-      { id: "quotas", name: "Quotas", desc: "Message & moderation action tracking with leaderboards." },
-      { id: "welcome", name: "Welcome & Boosts", desc: "Auto-roles and welcome, goodbye, and server boost messages." },
+      { id: "moderation", name: "Moderation", icon: "shield", desc: "Mute, warn, ban, unmute, case logs, and proof uploads." },
+      { id: "tickets", name: "Tickets", icon: "ticket", desc: "Multi-panel tickets, claiming, priority, and HTML transcripts." },
+      { id: "applications", name: "Applications", icon: "apps", desc: "Multi-step forms, reviewer claiming, and auto-role on approval." },
+      { id: "management", name: "Staff Management", icon: "staff", desc: "Promotions, demotions, strikes, and official staff warnings." },
+      { id: "loa", name: "Leave of Absence", icon: "loa", desc: "DM wizard LOA requests with role backup & restore." },
+      { id: "quotas", name: "Quotas", icon: "quota", desc: "Message & moderation action tracking with leaderboards." },
+      { id: "welcome", name: "Welcome & Boosts", icon: "welcome", desc: "Auto-roles and welcome, goodbye, and server boost messages." },
     ];
 
     let currentUser = null;
     let currentGuild = null;
+    let isDemoMode = false;
     let originalCfg = {};
     let draftCfg = {};
 
@@ -771,11 +836,41 @@ function renderHTML() {
     function navigate(viewName) {
       document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
       document.getElementById("view-" + viewName).classList.add("active");
+      setSaveBar(false);
       if (viewName === "servers") {
         if (!currentUser) { window.location.href = "/login"; return; }
         loadGuilds();
       }
       window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    function handleDashboardClick() {
+      if (currentUser) {
+        navigate("servers");
+      } else {
+        openPreviewDashboard();
+      }
+    }
+
+    function handleSwitchServer() {
+      if (currentUser) navigate("servers");
+      else navigate("landing");
+    }
+
+    function openPreviewDashboard() {
+      isDemoMode = !currentUser;
+      if (currentUser) { navigate("servers"); return; }
+      currentGuild = null;
+      document.getElementById("side-guild-icon").textContent = "V";
+      document.getElementById("side-guild-name").textContent = "Velno Preview";
+      document.getElementById("side-guild-meta").textContent = "Interactive Demo";
+      document.getElementById("demo-banner").style.display = "flex";
+      originalCfg = { modules: { moderation: true, tickets: true, applications: true, management: true, loa: true, quotas: true, welcome: true } };
+      draftCfg = JSON.parse(JSON.stringify(originalCfg));
+      renderModules();
+      syncInputsFromDraft();
+      navigate("dashboard");
+      switchTab("overview", document.querySelector('.side-btn[data-tab="overview"]'));
     }
 
     function switchTab(tabId, btn) {
@@ -797,18 +892,13 @@ function renderHTML() {
           document.getElementById("nav-auth-area").innerHTML =
             '<div class="user-pill" onclick="toggleUserMenu(event)">' +
               '<img src="' + avatarUrl + '" alt="avatar" />' +
-              '<span style="font-size:0.86rem; font-weight:600;">' + escapeHtml(currentUser.global_name) + '</span>' +
+              '<span style="font-size:0.84rem; font-weight:600; max-width:96px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escapeHtml(currentUser.global_name) + '</span>' +
               '<div class="user-dropdown" id="user-dropdown">' +
                 '<a href="#servers" onclick="navigate(\\'servers\\')">My Servers</a>' +
                 '<a href="' + VELNO_CFG.SUPPORT_URL + '" target="_blank">Support Server</a>' +
                 '<a href="/logout" class="danger">Logout</a>' +
               '</div>' +
             '</div>';
-          const heroBtn = document.getElementById("hero-dash-btn");
-          if (heroBtn) {
-            heroBtn.href = "#servers";
-            heroBtn.onclick = (e) => { e.preventDefault(); navigate("servers"); };
-          }
           if (window.location.hash === "#servers") navigate("servers");
         }
       } catch {}
@@ -868,7 +958,9 @@ function renderHTML() {
     }
 
     async function openGuild(guild) {
+      isDemoMode = false;
       currentGuild = guild;
+      document.getElementById("demo-banner").style.display = "none";
       document.getElementById("side-guild-icon").innerHTML = guildIconHtml(guild);
       document.getElementById("side-guild-name").textContent = guild.name;
       document.getElementById("side-guild-meta").textContent = guild.member_count ? guild.member_count.toLocaleString() + " members" : "Server ID: " + guild.id;
@@ -892,12 +984,14 @@ function renderHTML() {
       const grid = document.getElementById("modules-grid");
       draftCfg.modules = draftCfg.modules || {};
       grid.innerHTML = MODULES.map(m => {
-        const checked = draftCfg.modules[m.id] !== false ? "checked" : "";
+        const isOn = draftCfg.modules[m.id] !== false;
         return '<div class="module-card">' +
-          '<div class="module-head"><h4>' + m.name + '</h4>' +
-            '<label class="switch"><input type="checkbox" ' + checked + ' onchange="toggleModule(\\'' + m.id + '\\', this.checked)" /><span class="slider"></span></label>' +
+          '<div class="module-head">' +
+            '<div class="module-title"><div class="icon-box sm">' + VELNO_ICONS[m.icon] + '</div><h4>' + m.name + '</h4></div>' +
+            '<label class="switch"><input type="checkbox" ' + (isOn ? "checked" : "") + ' onchange="toggleModule(\\'' + m.id + '\\', this.checked)" /><span class="slider"></span></label>' +
           '</div>' +
           '<p>' + m.desc + '</p>' +
+          '<div class="module-footer"><span class="status-tag ' + (isOn ? "on" : "") + '" id="status-' + m.id + '">' + (isOn ? "Enabled" : "Disabled") + '</span></div>' +
         '</div>';
       }).join("");
     }
@@ -905,6 +999,11 @@ function renderHTML() {
     function toggleModule(id, enabled) {
       draftCfg.modules = draftCfg.modules || {};
       draftCfg.modules[id] = enabled;
+      const tag = document.getElementById("status-" + id);
+      if (tag) {
+        tag.textContent = enabled ? "Enabled" : "Disabled";
+        tag.classList.toggle("on", enabled);
+      }
       setSaveBar(true);
     }
 
@@ -931,7 +1030,11 @@ function renderHTML() {
     }
 
     async function saveGuildConfig() {
-      if (!currentGuild) return;
+      if (isDemoMode || !currentGuild) {
+        originalCfg = JSON.parse(JSON.stringify(draftCfg));
+        setSaveBar(false);
+        return;
+      }
       try {
         const res = await fetch("/api/config/" + currentGuild.id, {
           method: "POST",
