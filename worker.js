@@ -345,7 +345,7 @@ export default {
       }
     }
 
-    // 8b. Per-Server Panels (Tickety & Appy)
+    // 8b. Per-Server Panels (Ticket Panels & Application Panels)
     const panelsMatch = url.pathname.match(/^\/api\/guild\/(\d+)\/panels$/);
     if (panelsMatch) {
       const session = await readSession(request, secret);
@@ -945,8 +945,8 @@ function renderHTML() {
           <div class="sidebar-label">Overview</div>
           <button class="side-btn active" data-tab="overview" onclick="switchTab('overview', this)">${ICONS.grid} All Modules</button>
           <button class="side-btn" data-tab="moderation" onclick="switchTab('moderation', this)">${ICONS.shield} Moderation</button>
-          <button class="side-btn" data-tab="tickets" onclick="switchTab('tickets', this)">${ICONS.ticket} Tickety Panels</button>
-          <button class="side-btn" data-tab="applications" onclick="switchTab('applications', this)">${ICONS.apps} Appy Panels</button>
+          <button class="side-btn" data-tab="tickets" onclick="switchTab('tickets', this)">${ICONS.ticket} Ticket Panels</button>
+          <button class="side-btn" data-tab="applications" onclick="switchTab('applications', this)">${ICONS.apps} Application Panels</button>
           <button class="side-btn" data-tab="management" onclick="switchTab('management', this)">${ICONS.staff} Staff &amp; LOA</button>
           <button class="side-btn" data-tab="quotas" onclick="switchTab('quotas', this)">${ICONS.quota} Quotas</button>
         </div>
@@ -957,7 +957,7 @@ function renderHTML() {
         <div id="tab-tickets" class="dash-tab" style="display:none;">
           <div class="panel-box">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-              <div><h3>Ticket Panels (Tickety Style)</h3><p style="font-size:0.82rem;color:var(--text-secondary);">Separate list of ticket panels. Click one to edit its embed, buttons, category, and transcript channel.</p></div>
+              <div><h3>Ticket Panels</h3><p style="font-size:0.82rem;color:var(--text-secondary);">Multi-panel ticket builder with dropdown pickers, buttons, and HTML transcripts.</p></div>
               <button class="btn btn-brand btn-sm" onclick="addTicketPanel()">${ICONS.plus} New Ticket Panel</button>
             </div>
             <div class="panel-list" id="ticket-panel-list"></div>
@@ -985,7 +985,7 @@ function renderHTML() {
         <div id="tab-applications" class="dash-tab" style="display:none;">
           <div class="panel-box">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-              <div><h3>Application Panels (Appy Style)</h3><p style="font-size:0.82rem;color:var(--text-secondary);">Separate list of application panels with custom questions, embed copy, and role pickers.</p></div>
+              <div><h3>Application Panels</h3><p style="font-size:0.82rem;color:var(--text-secondary);">Application panel builder with custom questions, embed copy, and role pickers.</p></div>
               <button class="btn btn-brand btn-sm" onclick="addAppPanel()">${ICONS.plus} New Application Panel</button>
             </div>
             <div class="panel-list" id="app-panel-list"></div>
