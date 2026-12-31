@@ -773,6 +773,7 @@ function renderHTML() {
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta name="google-site-verification" content="-d2Tv9ThSe6gQNJmgibMGHa_Kk7xWWfSMkEYqDWX1E4" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
   <title>${CONFIG.BOT_NAME} — Discord Server Management &amp; Ticketing</title>
   <link rel="icon" href="${CONFIG.VELNO_PFP_URL || ""}" />
